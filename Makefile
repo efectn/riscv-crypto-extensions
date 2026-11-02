@@ -103,7 +103,7 @@ SIM_ARGS += --trace --trace-file $(WAVE_FILE)
 endif
 
 .PHONY: all test bitmap nist-hash sm3-hash clmul xperm wave list distclean help cv32e40x-build cv32e40x-run
-.PHONY: firmware firmware-run act4 FORCE
+.PHONY: firmware firmware-run act4 benchmark-algorithms FORCE
 all: test
 
 test:
@@ -141,6 +141,9 @@ firmware-run: firmware
 act4:
 	python3 tb/integration/act4/run.py
 
+benchmark-algorithms:
+	python3 tb/benchmarks/algorithms/run.py
+
 wave:
 	@if [ -f $(WAVE_FILE) ]; then gtkwave $(WAVE_FILE); else echo "$(WAVE_FILE) not found. Run: make test TEST=$(TEST) WAVES=1"; fi
 
@@ -153,6 +156,7 @@ list:
 	@echo "  make firmware [APP=software/examples/add.c] [CROSS_COMPILE=riscv64-elf-]"
 	@echo "  make firmware-run [APP=path/to/program.c|.S|.s] [MAX_CYCLE=20000]"
 	@echo "  make act4  # run the M and crypto integration tests"
+	@echo "  make benchmark-algorithms  # run the crypto algorithm benchmarks"
 
 distclean:
 	rm -rf $(BUILD_DIR) $(WAVE_DIR) sim_build __pycache__ tb/cocotb/__pycache__
@@ -162,7 +166,7 @@ help: list
 
 # The standalone C++ simulator does not require cocotb.
 ifneq ($(strip $(MAKECMDGOALS)),)
-ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 help list,$(MAKECMDGOALS))),)
+ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms help list,$(MAKECMDGOALS))),)
 SKIP_COCOTB := 1
 endif
 endif
