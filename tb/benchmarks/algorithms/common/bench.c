@@ -41,6 +41,22 @@ void decode_hex(uint8_t *data, const char *hex)
     }
 }
 
+int report_status(const char *test, size_t bytes, counters c, int ok)
+{
+    int pass = ok && c.cycles > 0 && c.instructions > 0;
+
+    puts_uart("BENCH ");
+    puts_uart(test);
+    puts_uart(" ");
+    hex_uart(bytes);
+    puts_uart(" ");
+    hex_uart(c.cycles);
+    puts_uart(" ");
+    hex_uart(c.instructions);
+    puts_uart(pass ? " PASS\n" : " FAIL\n");
+    return !pass;
+}
+
 int report(const char *test, size_t bytes, counters c,
            const void *actual, const char *expected)
 {
@@ -54,16 +70,5 @@ int report(const char *test, size_t bytes, counters c,
         hex[2 * i + 1] = digits[data[i] & 15];
     }
     hex[2 * n] = '\0';
-    int ok = c.cycles > 0 && c.instructions > 0 && strcmp(hex, expected) == 0;
-
-    puts_uart("BENCH ");
-    puts_uart(test);
-    puts_uart(" ");
-    hex_uart(bytes);
-    puts_uart(" ");
-    hex_uart(c.cycles);
-    puts_uart(" ");
-    hex_uart(c.instructions);
-    puts_uart(ok ? " PASS\n" : " FAIL\n");
-    return !ok;
+    return report_status(test, bytes, c, strcmp(hex, expected) == 0);
 }

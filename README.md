@@ -78,7 +78,7 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
             - [ ] MBed TLS
             - [ ] SecureMark-V2
             - [ ] wolfSSL/wolfCrypt/wolfBoot and other wolf applications
-            - [ ] BearSSL
+            - [x] BearSSL
             - [ ] MCUboot
 - [ ] FPGA synthesis and implementation
     - [ ] Check critical paths and timing constraints for crypto co-processor and improve them if necessary

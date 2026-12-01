@@ -39,6 +39,7 @@ static inline counters bench_stop(counters start)
 
 void bench_init(void);
 void decode_hex(uint8_t *data, const char *hex);
+int report_status(const char *test, size_t bytes, counters c, int ok);
 int report(const char *test, size_t bytes, counters c,
            const void *actual, const char *expected);
 

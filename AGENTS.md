@@ -1,0 +1,314 @@
+# AGENTS.md — RISC-V Scalar Cryptography Extension (RV32)
+
+Repository context and working rules for coding agents. Run commands from the repository root unless stated otherwise.
+
+## Project Goal and Current Scope
+
+Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog as a coprocessor to **CV32E40X**, connected through **CV-X-IF**. Verify instruction semantics with Cocotb and ACT4 tests against Sail, then evaluate algorithms and application workloads on the integrated Verilator model.
+
+- Current architecture: RV32, seven functional units, one outstanding coprocessor instruction.
+- Existing workloads: AES, SHA-256, SHA-512, SM3, SM4, ChaCha20, and BearSSL functional tests, primitive benchmarks, and TLS 1.2 loopback benchmarks.
+- Future work includes `Zkr`, FPGA implementation, multiple outstanding instructions, CVA6, and RV64. Do not assume these features exist.
+- Treat executable RTL, Makefile recipes, and runner scripts as the source of truth for current behavior. README roadmap items and command descriptions can lag behind implementation.
+
+## Working Rules and Change Boundaries
+
+- Inspect affected RTL, tests, and build recipes before editing. Preserve unrelated local changes, including staged changes and untracked project files.
+- Keep changes focused on the requested behavior. Do not bundle unrelated refactors or dependency updates.
+- CV32E40X (`rtl/cv32e40x`), ACT4 tests (`tb/integration/act4/riscv-arch-tests`), and BearSSL (`tb/benchmarks/bearssl/bearssl`) are Git submodules. Prefer changes in local wrappers, configuration, adapters, and harnesses. Modify upstream sources or submodule revisions only when needed for the task, and explain why.
+- Keep generated ELF, VMEM, maps, logs, and simulator builds under `build/`. Cocotb waveforms go under `waves/`; the standalone simulator currently writes `waveform.vcd` in its working directory. Do not commit generated outputs.
+- Preserve benchmark attribution and licenses; see `tb/benchmarks/README.md` and `tb/benchmarks/LICENSE`.
+- When changing commands, instructions, memory layout, or output protocols, update corresponding documentation and consumers in the same change.
+- Report what changed, which checks actually ran, and any failures or missing dependencies. A build, smoke test, ACT4 run, and application tests establish different levels of confidence; describe them accurately.
+
+## Repository Map
+
+| Path | Purpose |
+| --- | --- |
+| `rtl/common/rv32_crypto_pkg.sv` | Operation enums, unit indices, widths, and FSM definitions |
+| `rtl/common/rv32_utils_pkg.sv` | Shared RTL helper functions |
+| `rtl/units/` | Seven functional units; AES/SM4 helpers in `misc/` |
+| `rtl/crypto_decoder.sv` | Instruction legality, operation, operand fields, auxiliary values, and unit selection |
+| `rtl/crypto_controller.sv` | Issue, commit, dispatch, and result handshake control |
+| `rtl/crypto_datapath.sv` | Operand storage, dispatch, unit wiring, and result selection |
+| `rtl/crypto_coprocessor.sv` | Decoder/controller/datapath integration |
+| `rtl/cv32e40x_top.sv` | Core configuration and CV-X-IF integration |
+| `sim_model/` | C++ simulator, bare-metal startup, and firmware linker script |
+| `software/examples/` | Small firmware examples, including `crypto_smoke.c` |
+| `tb/cocotb/` | Unit and coprocessor tests with Python reference models |
+| `tb/integration/act4/` | ACT4 runner and its separate runtime/linker configuration |
+| `tb/benchmarks/algorithms/` | Algorithm implementations, vectors, runner, and shared `common/bench.{c,h}` |
+| `tb/benchmarks/bearssl/crypto/` | Local BearSSL RV32 crypto implementations |
+| `tb/benchmarks/bearssl/harness/` | BearSSL tests, benchmarks, TLS workload, and fixtures |
+| `sim/` | Additional simulator file lists; check consumers before changing them |
+| `Makefile` | Test, simulator, firmware, compliance, and benchmark entry points |
+
+## Implemented ISA Extensions
+
+All instructions are decoded in `rtl/crypto_decoder.sv`.
+
+| Extension | Instructions | Unit |
+| --- | --- | --- |
+| `Zbkb` | `rol`, `ror`, `rori`, `andn`, `orn`, `xnor`, `pack`, `packh`, `brev8`, `rev8`, `zip`, `unzip` | `bitmap_unit.sv` |
+| `Zbkc` | `clmul`, `clmulh` | `clmul_unit.sv` |
+| `Zbkx` | `xperm4`, `xperm8` | `xperm_unit.sv` |
+| `Zknd` / `Zkne` | `aes32dsi`, `aes32dsmi`, `aes32esi`, `aes32esmi` | `aes_crypto_unit.sv` |
+| `Zknh` | `sha256sig0/1`, `sha256sum0/1`, `sha512sig0h/l`, `sha512sig1h/l`, `sha512sum0r/1r` | `nist_hash_unit.sv` |
+| `Zksed` | `sm4ed`, `sm4ks` | `shangmi_crypto_unit.sv` |
+| `Zksh` | `sm3p0`, `sm3p1` | `shangmi_hash_unit.sv` |
+
+`Zkr` is planned for later FPGA work. Functional tests alone do not establish compliance with all `Zkt` timing requirements; preserve operand-independent execution timing when optimizing crypto units.
+
+## Architecture and Protocol Contracts
+
+### Core and controller
+
+- `rtl/cv32e40x_top.sv` instantiates `cv32e40x_core` with `M_EXT=M`, `A_EXT=A_NONE`, `B_EXT=B_NONE`, `X_EXT=1`, and `NUM_MHPMCOUNTERS=1`; boot address is `0x100`, initial trap-vector address is `0x0`.
+- The controller has `CONTROLLER_IDLE`, `CONTROLLER_WAIT_COMMIT`, and `CONTROLLER_RUN` states. A legal issue can move directly from IDLE to RUN when its matching commit arrives in the same cycle.
+- **Only one crypto instruction may be outstanding.** `issue_ready_o = (state_q == CONTROLLER_IDLE) && rst_ni`. Do not introduce overlapping issue/dispatch without updating control, storage, and verification together.
+- AES and CLMUL use `IDLE`, `STAGE0`, and `STAGE1`, with two computation stages. This does not mean the integrated instruction takes two cycles: commit timing, dispatch, result transfer, and controller turnaround also affect latency and throughput.
+
+### CV-X-IF and unit handshakes
+
+Preserve these behaviors when changing controller, datapath, or unit timing:
+
+- Accept issue only through the issue valid/ready handshake and legal decode. Unsupported encodings must not dispatch a unit or produce a writeback.
+- Preserve operands, operation, auxiliary bits, destination register, and instruction ID for an accepted instruction until its result is consumed or it is killed before execution.
+- A matching non-killed commit authorizes execution. Handle same-cycle issue/commit and delayed commit; commits with another ID must not start or discard the waiting instruction.
+- A matching `commit_kill_i` in IDLE with issue, or while waiting for commit, discards the instruction without execution or result. RUN does not implement late cancellation; do not assume kill after dispatch is supported.
+- Same-cycle issue/commit uses the input operand bypass (`operands_from_inputs`); delayed commit uses stored operands. Verify both paths after changing muxing or register enables.
+- Unit requests transfer on `valid_i && ready_o`; unit results transfer on `valid_o && ready_i`. XIF results transfer on `result_valid_o && result_ready_i`.
+- While a valid result is stalled, keep data, destination register, ID, and write-enable stable. Do not overwrite the result, drop valid early, or accept another coprocessor instruction while busy.
+- Active-low reset must clear pending work and result validity. A result from before reset must not appear afterward.
+- Decoder unit selection is an enum index converted to one-hot by the coprocessor. Keep enum ordering and datapath indices consistent; illegal decode selects no unit.
+- `rori` takes its shift amount from the encoded `rs2` field, not the register operand. AES32/SM4 use `aux[1:0]` for byte selection; rotation amounts require five bits.
+
+### RTL and test conventions
+
+- Follow surrounding SystemVerilog style: `logic`, `always_ff`, `always_comb`, nonblocking sequential assignments, and explicit combinational defaults. Avoid inferred latches and accidental signed arithmetic or width truncation.
+- Keep scope RV32 unless the task explicitly extends it. Existing width parameters do not imply RV64 support.
+- Python reference arithmetic must model 32-bit wrapping explicitly; use `u32()` from `tb/cocotb/utils.py` or equivalent masking where needed.
+- Use independent reference calculations and known-answer vectors. Do not change expected values merely to match RTL output.
+- For behavioral fixes, add a focused regression for the failure. Cover relevant edge operands, illegal encodings, reset, and stalls rather than duplicating the implementation in a test.
+- Keep random tests reproducible; record the seed and failing operands when adding random coverage.
+
+## Environment and Setup
+
+| Workflow | Dependencies |
+| --- | --- |
+| Cocotb tests | GNU Make, Python 3, Cocotb with `cocotb-config`, Verilator, host C++ build tools |
+| Integrated simulator | GNU Make, Verilator, host C++ build tools, initialized CV32E40X submodule |
+| Firmware/benchmarks | Integrated simulator and RV32-capable bare-metal GCC/binutils; benchmark builds also need target libc and libgcc |
+| ACT4 | Integrated simulator, cross toolchain, architecture-test submodule, Sail RISC-V simulator |
+| BearSSL | Firmware/benchmark tools and initialized BearSSL submodule |
+| Waveform viewer | GTKWave, optional |
+
+Environment observed while updating this document: **Verilator 5.054**, **Cocotb 2.0.0**, and **riscv64-elf-gcc 16.2.0**. These are reference versions, not enforced minimums. Existing tests use Cocotb 2-style APIs such as `Timer(..., unit="ns")`.
+
+Initialize dependencies and inspect the environment as needed:
+
+```sh
+git submodule update --init --recursive
+verilator --version
+python3 --version
+cocotb-config --version
+riscv64-elf-gcc --version
+make help
+```
+
+- Default cross-tool prefix: `riscv64-elf-`; firmware ABI: `-mabi=ilp32`.
+- For another toolchain, **export** `CROSS_COMPILE` so Python runners receive it too: `export CROSS_COMPILE=riscv32-unknown-elf-`. This is an example prefix; the selected toolchain must support the required ISA, intrinsics, and libraries.
+- ACT4 resolves Sail from `SAIL`, then `sail_riscv_sim` on `PATH`, then `build/tools/sail/bin/sail_riscv_sim`. Set `export SAIL=/absolute/path/to/sail_riscv_sim` when needed. The runner does not install Sail.
+- `VERILATOR_JOBS` controls parallel jobs for `cv32e40x-build`; reduce it on memory-constrained hosts.
+
+## Firmware and Simulation
+
+### Build flags
+
+Algorithm benchmark builds use:
+
+```text
+Reference: -march=rv32im_zicsr
+Crypto:    -march=rv32im_zicsr_zbkb_zbkc_zbkx_zknd_zkne_zknh_zksed_zksh
+Common:    -mabi=ilp32 -mstrict-align -O2 -ffreestanding -fno-pic -fno-pie
+           -msmall-data-limit=0 -ffunction-sections -fdata-sections
+Link:      -nostdlib -nostartfiles -static -Wl,--gc-sections ... -lc -lgcc
+```
+
+- ChaCha20's crypto variant uses only `rv32im_zicsr_zbkb`. BearSSL's crypto architecture enables the implemented Zkn-related subsets; inspect its runner for the exact string.
+- `_zicsr` is needed for benchmark CSR instructions. Firmware builds deliberately omit the compressed `c` extension.
+- The toolchain provides `<riscv_crypto.h>` and `<riscv_bitmanip.h>` intrinsics used here. Confirm emitted instructions with `objdump`, especially after changing toolchains or optimization flags.
+- Generic `make firmware` has its own `FW_FLAGS` and `FW_ARCH`: the default architecture omits `_zicsr`, it does not add `-mstrict-align`, and it does not automatically link `-lc -lgcc`. Do not assume it uses benchmark flags/libraries. Override `FW_ARCH` for CSR-using examples.
+- Convert ELF to word-oriented VMEM with `objcopy -O verilog --verilog-data-width=4`. VMEM `@` addresses are word indices, not byte addresses.
+
+### Runtime and memory model
+
+- Simulator: `build/cv32e40x/Vcv32e40x_top <trace_enable> <program.vmem> <mem_size> <max_cycle>`.
+- Numeric arguments use `atoi`: pass memory sizes and cycle limits in **decimal**, including through Makefile `MEM_SIZE` and `MAX_CYCLE`.
+- Instruction/data grants are always asserted, errors are zero, and responses have one-cycle latency. Performance results describe this ideal memory model, not an FPGA memory system or cache hierarchy.
+- Memory helpers align addresses down to four bytes; stores use byte enables. This does not establish general support for unaligned C accesses. Keep accesses suitably aligned and preserve benchmark `-mstrict-align`.
+- Writing `0x10000000` exits with `wdata & 0xFF`; writing `0x10000004` immediately prints `wdata & 0xFF` to stdout.
+- `sim_model/crt0.S` sets `gp`/`sp`, clears `.bss`, calls `main`, and writes its return value to exit MMIO. Unexpected traps report status **100**.
+- `sim_model/linker.ld` places `.vectors` at `0x0` and `.text` at `0x100`. RAM size comes from `-Wl,--defsym=__memory_size=<bytes>`; Makefile default: **65536** bytes.
+- Stack reservation is **4 KiB**, aligned at the top of RAM, with a linker assertion against static-data overlap. The assertion does not detect runtime stack overflow. Put large arrays/contexts in static storage; avoid large automatic buffers, VLAs, and deep recursion.
+- Linker RAM size and simulator RAM size must agree. Benchmark runners set these themselves; Makefile `MEM_SIZE` does not override Python constants.
+- ACT4 uses its own configuration/linker/runtime under `tb/integration/act4/config/`; check those files before applying generic startup assumptions.
+
+### Useful commands
+
+```sh
+make cv32e40x-build
+make firmware-run APP=software/examples/add.c
+make firmware-run APP=software/examples/crypto_smoke.c MAX_CYCLE=100000
+make cv32e40x-run VMEM=build/firmware/crypto_smoke.vmem MEM_SIZE=65536 MAX_CYCLE=100000 TRACE=1
+```
+
+`APP` accepts `.c`, `.S`, or `.s`. `make firmware` only builds ELF/VMEM; `firmware-run` also builds/runs the simulator. `TRACE=1` produces `waveform.vcd` in the working directory.
+
+## Verification Workflow
+
+### Select checks by change
+
+Start with the narrowest relevant check, then run the integration checks below. Re-run checks after fixes affecting their results. Documentation-only changes require checking commands and paths, not a hardware regression.
+
+| Changed area | Required relevant verification |
+| --- | --- |
+| Functional unit or helper | Its Cocotb test, `datapath`, and `coprocessor`; ACT4 for changed instruction semantics; affected algorithm workloads |
+| Shared packages or operation/unit encoding | All affected units plus `decoder`, `datapath`, `controller`, `coprocessor`; ACT4 for decode/semantics changes |
+| Decoder or instruction encoding | `decoder`, `coprocessor`, ACT4, integrated crypto smoke |
+| Controller or CV-X-IF timing | `controller`, `datapath`, `coprocessor`, crypto smoke, ACT4; benchmark comparison for performance changes |
+| Datapath or coprocessor wiring | `datapath`, `coprocessor`, relevant unit tests, crypto smoke, ACT4 |
+| Core wrapper, simulator memory/MMIO, startup, linker | Rebuild simulator, run `add.c` and crypto smoke, then ACT4 and affected algorithm/BearSSL workloads |
+| Algorithm implementation or vectors | Algorithm runner, checking reference and crypto correctness; compare performance when relevant |
+| Shared benchmark counters/output or runner logic | Algorithm benchmarks and BearSSL modes consuming the changed interface |
+| BearSSL adapter or harness | `test-bearssl`, relevant primitive benchmarks, TLS benchmark when affected algorithms/TLS paths are used |
+| Build recipes/source lists | Build and run affected targets; check baseline and crypto variants if flags/source selection change |
+
+There is no top-level `test-all` target or algorithm filter in the current algorithm runner. Do not document imaginary options. If dependencies prevent required checks, run independent checks and state exactly what remains unverified.
+
+### Cocotb tests and waveforms
+
+```sh
+make test TEST=aes_crypto_unit
+make test TEST=decoder
+make test TEST=controller
+make test TEST=datapath
+make test TEST=coprocessor
+make test TEST=coprocessor WAVES=1
+make wave TEST=coprocessor
+```
+
+Supported `TEST` values:
+
+```text
+bitmap_unit nist_hash_unit shangmi_hash_unit aes_crypto_unit
+shangmi_crypto_unit clmul_unit xperm_unit decoder datapath controller coprocessor
+```
+
+For a full Cocotb regression, use a fail-fast shell loop:
+
+```sh
+for test_name in bitmap_unit nist_hash_unit shangmi_hash_unit aes_crypto_unit \
+    shangmi_crypto_unit clmul_unit xperm_unit decoder datapath controller coprocessor
+do
+    make test TEST="$test_name" || exit 1
+done
+```
+
+- Default `make test` runs only `bitmap_unit`.
+- Builds: `build/sim_<TEST>` or `build/sim_<TEST>_waves`. Results: `build/results_<TEST>.xml`. FST traces: `waves/<TEST>.fst`.
+- Result XML is shared between wave/non-wave runs of the same test. Avoid concurrent runs of the same target that overwrite results or builds.
+- Protocol regressions should exercise same-cycle/delayed commit, matching kill, unrelated commit IDs, busy issue, backpressure, sequential instructions, illegal decode, and reset as applicable. Check result values and transaction identity/count.
+
+### ACT4 against Sail
+
+```sh
+make act4
+```
+
+- Runner: `tb/integration/act4/run.py`; rebuilds the integrated simulator before testing.
+- Current selection: `tests/rv32i/{Zbkb,Zbkc,Zbkx,Zknd,Zkne,Zknh,Zksed,Zksh}/*.S` in the submodule. Despite Makefile help text, the runner does **not** currently select the M-extension suite.
+- For each test: compile signature ELF, run Sail, process golden signature, compile self-checking ELF, convert to VMEM, execute on RTL.
+- Sail logs must contain `SUCCESS` and `RVCP-SUMMARY: TEST SIGRUN`; RTL logs must contain return status zero and `RVCP-SUMMARY: TEST PASSED`. A nonempty signature is required.
+- Logs/artifacts: `build/act4/<extension>/<test>/`; simulator build log: `build/act4/simulator-build.log`.
+- Current constants: **33554432** bytes RAM, **2000000** Sail instruction limit and RTL cycle limit. Instructions and cycles are different measurements.
+- Passing establishes coverage of selected tests at the checked-out revision, not unselected extensions or full certification.
+
+## Benchmarks and Application Verification
+
+### Algorithm benchmarks
+
+```sh
+make benchmark-algorithms
+```
+
+- Runner: `tb/benchmarks/algorithms/run.py`; rebuilds the simulator and runs AES, SHA-256, SHA-512, SM3, SM4, and ChaCha20.
+- Each algorithm has separate `reference` and `crypto` ELFs. Build reference for `rv32im_zicsr` so GCC cannot silently optimize it with crypto/bitmanip instructions.
+- Runner checks disassembly for selected algorithm-specific instruction families, expected row counts, and matching reference/crypto cases, and propagates failures. Its instruction check is not an exhaustive scan for every forbidden extension opcode; inspect disassembly when changing flags/backend selection.
+- Artifacts: `build/benchmarks/<algorithm>_<variant>/main.{elf,vmem}`. Current RAM: **65536** bytes; cycle limit: **10000000**.
+
+### Counter and reporting contract
+
+Use shared `tb/benchmarks/algorithms/common/bench.h` and `bench.c`:
+
+- Call `bench_init()` before measuring. It executes `csrci mcountinhibit, 5` to enable cycle/retired-instruction counters and emits an `overhead` row.
+- CSR reads use 64-bit high/low/high reads with retry across rollover. Preserve this behavior on RV32.
+- Measurements are raw counts including counter-read overhead; runners do not automatically subtract the overhead row.
+- Keep correctness checks and UART reporting outside the measured interval unless deliberately measuring them. Keep intervals and processed-byte definitions comparable between variants.
+- Output: `BENCH <test> <bytes_hex> <cycles_hex> <instr_hex> <PASS|FAIL>\n`. Numbers are 16-digit lowercase hexadecimal. Preserve the protocol or update every parser.
+- Counters must be nonzero for a passing row. Byte count zero is valid for overhead and non-byte workloads such as setup/handshake.
+- Tables report cycles, instructions, CPI, cycles/byte, bytes/cycle, and reference-cycles/crypto-cycles speedup. Byte-normalized metrics are omitted for zero-byte workloads.
+
+### BearSSL
+
+```sh
+make test-bearssl
+make benchmark-bearssl
+make benchmark-bearssl-tls
+```
+
+- All three Make targets build the simulator first. Runner: `tb/benchmarks/bearssl/run.py`, modes `test`, `bench`, `tls`. Direct Python invocation requires an existing simulator binary.
+- Local adapters live in `crypto/`, outside the upstream submodule. Preserve BearSSL API/context compatibility when optimizing them.
+- `test` runs functional comparisons/known-answer checks and emits `TEST <name> <PASS|FAIL>` rows. Review reported cases as well as process status when changing the test harness.
+- `bench` compares software and crypto primitive workloads. `tls` compares TLS 1.2 client/server loopback workloads in simulation, without a network service.
+- Benchmark modes reuse `BENCH` and print ELF section sizes using cross-toolchain `size`. Preserve separate reference/crypto architectures and equivalent workloads.
+- Builds: `build/benchmarks/bearssl/{test,bench_reference,bench_crypto,tls_reference,tls_crypto}/`.
+- Functional/primitive runs: **262144** bytes RAM, **100000000** cycles. TLS: **524288** bytes, **500000000** cycles. Increasing RAM does not increase the common runtime's 4 KiB stack.
+- TLS fixtures are in `harness/`. Regenerate them only when required, using the provided generation script and its dependencies; ordinary runs use existing fixtures.
+
+### Performance changes
+
+- Establish before/after results with the same toolchain, flags, inputs, memory model, and measurement interval. Keep baseline/candidate artifacts and results distinct under `build/` when needed.
+- Verify outputs against known vectors or independent implementations before interpreting speedup. Preserve reference coverage; do not weaken tests or change sizes to improve a ratio.
+- Inspect emitted instructions for intended acceleration and baseline contamination. Prevent constant folding/dead-code elimination in new microbenchmarks.
+- Account for the single-outstanding controller and multi-cycle units when scheduling kernels. Unit computation latency and end-to-end throughput are different measurements.
+- Report workload size, cycles/instructions, speedup, and tradeoffs such as code size or added hardware. Attribute simulated results to the current model.
+
+## Adding or Extending an Instruction
+
+1. Confirm RV32 encoding and semantics against the relevant RISC-V specification: operand order, immediates, reserved encodings, byte/bit ordering.
+2. Update operation/selection definitions in `rtl/common/rv32_crypto_pkg.sv` and affected width assumptions.
+3. Extend `crypto_decoder.sv`, including rejection of neighboring illegal encodings.
+4. Implement unit behavior while preserving handshakes and operand-independent timing; update datapath wiring if selection changes.
+5. Check operand routing, auxiliary bits, and result ID/destination retention. New units also affect `UNIT_NUM`, one-hot widths, and enum/index mapping.
+6. Update Makefile source lists, helper dependencies, supported tests, and relevant `sim/*.f` consumers. Keep packages before importing modules.
+7. Add independent semantic edge cases and decode/protocol regressions. Run the verification matrix, ACT4 where available, and integrated firmware coverage.
+8. Update the instruction inventory and affected documentation/benchmarks. Do not claim extension support until the required instruction set and integration are implemented and checked.
+
+## Failure Triage and Completion
+
+| Symptom | First checks |
+| --- | --- |
+| Missing core, tests, or BearSSL headers | Submodule initialization and revisions |
+| Missing `cocotb-config` or unsupported Python API | Active Python environment, Cocotb version, executable `PATH` |
+| Assembler rejects CSR/crypto instructions | `-march`, `_zicsr`, toolchain capabilities, selected variant |
+| Compile/link failure | First compiler error, include/source lists, target libc/libgcc, linker map, RAM/stack assertion |
+| Firmware exit status 100 | Unexpected trap: emitted instructions, supported ISA, alignment, memory accesses |
+| Simulator timeout | Issue/commit/result handshakes, backpressure, exit MMIO, legitimate workload length before raising limits |
+| Zero counters or failed overhead row | `bench_init()`, `mcountinhibit`, CSR reads, core counters |
+| ACT4 mismatch | Per-test compile/Sail/RTL logs, signature, decode fields, operand order, runtime configuration |
+| Missing/duplicate benchmark rows or variant mismatch | UART protocol, early trap/timeout, case names/sizes, parser expectations |
+
+- Reproduce with the narrowest target; generate waveforms when timing matters. Do not hide failures by weakening checks, swallowing exit codes, or blindly raising timeouts.
+- Clean only affected build outputs when investigating stale artifacts. `make distclean` removes the entire build tree, including tools installed under `build/`, waves, and other simulation outputs; it is not a routine prerequisite.
+- Before finishing, review the final diff for unrelated edits/generated files. Summarize validation and remaining limitations, including checks that could not run.
