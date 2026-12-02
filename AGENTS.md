@@ -7,7 +7,7 @@ Repository context and working rules for coding agents. Run commands from the re
 Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog as a coprocessor to **CV32E40X**, connected through **CV-X-IF**. Verify instruction semantics with Cocotb and ACT4 tests against Sail, then evaluate algorithms and application workloads on the integrated Verilator model.
 
 - Current architecture: RV32, seven functional units, one outstanding coprocessor instruction.
-- Existing workloads: AES, SHA-256, SHA-512, SM3, SM4, ChaCha20, and BearSSL functional tests, primitive benchmarks, and TLS 1.2 loopback benchmarks.
+- Existing workloads: standalone algorithms (AES, SHA-256, SHA-512, SM3, SM4, ChaCha20), **BearSSL** (functional tests, primitive benchmarks, TLS 1.2 RSA-1024 loopback), and **Mbed TLS 4.3 / TF-PSA-Crypto** (functional tests, primitive benchmarks, TLS 1.2 & TLS 1.3 PSK loopback), sharing a common RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`).
 - Future work includes `Zkr`, FPGA implementation, multiple outstanding instructions, CVA6, and RV64. Do not assume these features exist.
 - Treat executable RTL, Makefile recipes, and runner scripts as the source of truth for current behavior. README roadmap items and command descriptions can lag behind implementation.
 
@@ -15,7 +15,9 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 
 - Inspect affected RTL, tests, and build recipes before editing. Preserve unrelated local changes, including staged changes and untracked project files.
 - Keep changes focused on the requested behavior. Do not bundle unrelated refactors or dependency updates.
-- CV32E40X (`rtl/cv32e40x`), ACT4 tests (`tb/integration/act4/riscv-arch-tests`), and BearSSL (`tb/benchmarks/bearssl/bearssl`) are Git submodules. Prefer changes in local wrappers, configuration, adapters, and harnesses. Modify upstream sources or submodule revisions only when needed for the task, and explain why.
+- CV32E40X (`rtl/cv32e40x`), ACT4 tests (`tb/integration/act4/riscv-arch-tests`), BearSSL (`tb/benchmarks/bearssl/bearssl`), and Mbed TLS (`tb/benchmarks/mbedtls/mbedtls`, including its nested `tf-psa-crypto` and `framework` submodules) are Git submodules. Prefer changes in local wrappers, configuration, adapters, and harnesses. Modify upstream sources or submodule revisions only when needed for the task, and explain why.
+- **Reuse the shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`):** Put all library-independent RV32 scalar crypto implementations (AES key schedule/block/CBC/CTR, GHASH, SHA-256/512 init/update/compress/finish, ChaCha20) in `tb/benchmarks/common/rv32_zkn/`. Keep library-specific adapters (`tb/benchmarks/bearssl/crypto/`, `tb/benchmarks/mbedtls/crypto/`, and any future library integrations) as thin API/vtable wrappers with no duplicated crypto math or RISC-V intrinsics.
+- **Keep `AGENTS.md` dynamically updated:** Whenever a task introduces significant architectural changes, new submodules or workloads, new Make targets, shared libraries, protocol/memory-layout updates, or changed verification workflows, update the relevant sections of `AGENTS.md` in the same change. Record only verified, concrete facts and keep entries concise.
 - Keep generated ELF, VMEM, maps, logs, and simulator builds under `build/`. Cocotb waveforms go under `waves/`; the standalone simulator currently writes `waveform.vcd` in its working directory. Do not commit generated outputs.
 - Preserve benchmark attribution and licenses; see `tb/benchmarks/README.md` and `tb/benchmarks/LICENSE`.
 - When changing commands, instructions, memory layout, or output protocols, update corresponding documentation and consumers in the same change.
@@ -37,9 +39,13 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `software/examples/` | Small firmware examples, including `crypto_smoke.c` |
 | `tb/cocotb/` | Unit and coprocessor tests with Python reference models |
 | `tb/integration/act4/` | ACT4 runner and its separate runtime/linker configuration |
+| `tb/benchmarks/common/rv32_zkn/` | Shared library-independent RV32 `Zkn` crypto primitives (AES, GHASH, SHA-256/512, ChaCha20) |
 | `tb/benchmarks/algorithms/` | Algorithm implementations, vectors, runner, and shared `common/bench.{c,h}` |
-| `tb/benchmarks/bearssl/crypto/` | Local BearSSL RV32 crypto implementations |
-| `tb/benchmarks/bearssl/harness/` | BearSSL tests, benchmarks, TLS workload, and fixtures |
+| `tb/benchmarks/bearssl/crypto/` | Thin BearSSL vtable adapters over `tb/benchmarks/common/rv32_zkn/` |
+| `tb/benchmarks/bearssl/harness/` | BearSSL tests, benchmarks, TLS 1.2 workload, and RSA-1024 fixtures/generator |
+| `tb/benchmarks/mbedtls/config/` | Bare-metal Mbed TLS 4.3 / TF-PSA-Crypto configuration headers |
+| `tb/benchmarks/mbedtls/crypto/` | Thin Mbed TLS builtin adapters over `tb/benchmarks/common/rv32_zkn/` |
+| `tb/benchmarks/mbedtls/harness/` | Mbed TLS bare-metal runtime, functional tests, primitive and TLS 1.2/1.3 benchmarks |
 | `sim/` | Additional simulator file lists; check consumers before changing them |
 | `Makefile` | Test, simulator, firmware, compliance, and benchmark entry points |
 
@@ -101,6 +107,7 @@ Preserve these behaviors when changing controller, datapath, or unit timing:
 | Firmware/benchmarks | Integrated simulator and RV32-capable bare-metal GCC/binutils; benchmark builds also need target libc and libgcc |
 | ACT4 | Integrated simulator, cross toolchain, architecture-test submodule, Sail RISC-V simulator |
 | BearSSL | Firmware/benchmark tools and initialized BearSSL submodule |
+| Mbed TLS | Firmware/benchmark tools, initialized Mbed TLS recursive submodules (`tf-psa-crypto`, `framework`), and Python 3 |
 | Waveform viewer | GTKWave, optional |
 
 Environment observed while updating this document: **Verilator 5.054**, **Cocotb 2.0.0**, and **riscv64-elf-gcc 16.2.0**. These are reference versions, not enforced minimums. Existing tests use Cocotb 2-style APIs such as `Timer(..., unit="ns")`.
@@ -135,7 +142,7 @@ Common:    -mabi=ilp32 -mstrict-align -O2 -ffreestanding -fno-pic -fno-pie
 Link:      -nostdlib -nostartfiles -static -Wl,--gc-sections ... -lc -lgcc
 ```
 
-- ChaCha20's crypto variant uses only `rv32im_zicsr_zbkb`. BearSSL's crypto architecture enables the implemented Zkn-related subsets; inspect its runner for the exact string.
+- ChaCha20's crypto variant uses only `rv32im_zicsr_zbkb`. BearSSL and Mbed TLS crypto variants use `rv32im_zicsr_zbkb_zbkc_zbkx_zknd_zkne_zknh`; inspect each runner for exact flags.
 - `_zicsr` is needed for benchmark CSR instructions. Firmware builds deliberately omit the compressed `c` extension.
 - The toolchain provides `<riscv_crypto.h>` and `<riscv_bitmanip.h>` intrinsics used here. Confirm emitted instructions with `objdump`, especially after changing toolchains or optimization flags.
 - Generic `make firmware` has its own `FW_FLAGS` and `FW_ARCH`: the default architecture omits `_zicsr`, it does not add `-mstrict-align`, and it does not automatically link `-lc -lgcc`. Do not assume it uses benchmark flags/libraries. Override `FW_ARCH` for CSR-using examples.
@@ -178,10 +185,12 @@ Start with the narrowest relevant check, then run the integration checks below. 
 | Decoder or instruction encoding | `decoder`, `coprocessor`, ACT4, integrated crypto smoke |
 | Controller or CV-X-IF timing | `controller`, `datapath`, `coprocessor`, crypto smoke, ACT4; benchmark comparison for performance changes |
 | Datapath or coprocessor wiring | `datapath`, `coprocessor`, relevant unit tests, crypto smoke, ACT4 |
-| Core wrapper, simulator memory/MMIO, startup, linker | Rebuild simulator, run `add.c` and crypto smoke, then ACT4 and affected algorithm/BearSSL workloads |
+| Core wrapper, simulator memory/MMIO, startup, linker | Rebuild simulator, run `add.c` and crypto smoke, then ACT4 and affected algorithm/BearSSL/Mbed TLS workloads |
+| Shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`) | `test-bearssl`, `test-mbedtls`, and affected primitive/TLS benchmarks across all consuming libraries |
 | Algorithm implementation or vectors | Algorithm runner, checking reference and crypto correctness; compare performance when relevant |
-| Shared benchmark counters/output or runner logic | Algorithm benchmarks and BearSSL modes consuming the changed interface |
+| Shared benchmark counters/output or runner logic | Algorithm, BearSSL, and Mbed TLS modes consuming the changed interface |
 | BearSSL adapter or harness | `test-bearssl`, relevant primitive benchmarks, TLS benchmark when affected algorithms/TLS paths are used |
+| Mbed TLS adapter, config, or harness | `test-mbedtls`, `benchmark-mbedtls`, and `benchmark-mbedtls-tls` when TLS paths are affected |
 | Build recipes/source lists | Build and run affected targets; check baseline and crypto variants if flags/source selection change |
 
 There is no top-level `test-all` target or algorithm filter in the current algorithm runner. Do not document imaginary options. If dependencies prevent required checks, run independent checks and state exactly what remains unverified.
@@ -259,6 +268,12 @@ Use shared `tb/benchmarks/algorithms/common/bench.h` and `bench.c`:
 - Counters must be nonzero for a passing row. Byte count zero is valid for overhead and non-byte workloads such as setup/handshake.
 - Tables report cycles, instructions, CPI, cycles/byte, bytes/cycle, and reference-cycles/crypto-cycles speedup. Byte-normalized metrics are omitted for zero-byte workloads.
 
+### Shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`)
+
+- Library-independent RV32 scalar crypto implementation shared by BearSSL, Mbed TLS, and any future application benchmarks.
+- Provides: AES (`keysched_enc/dec`, `encrypt/decrypt_block`, `cbc_encrypt/decrypt`, `ctr_blocks`, `ctr32_crypt`), GHASH (`rv32_ghash_update` via `clmul`/`clmulh`/`brev8`), SHA-256 and SHA-512 (`init`, `update`, `compress`, `finish`), ChaCha20 (`rv32_chacha20_crypt`), and endian/block-XOR helpers in `rv32_zkn.h`.
+- Keep all algorithm math and RISC-V intrinsics here; library adapters should only translate context layouts, vtables, and API error codes.
+
 ### BearSSL
 
 ```sh
@@ -268,13 +283,29 @@ make benchmark-bearssl-tls
 ```
 
 - All three Make targets build the simulator first. Runner: `tb/benchmarks/bearssl/run.py`, modes `test`, `bench`, `tls`. Direct Python invocation requires an existing simulator binary.
-- Local adapters live in `crypto/`, outside the upstream submodule. Preserve BearSSL API/context compatibility when optimizing them.
+- Local adapters live in `crypto/` as thin vtable wrappers over `tb/benchmarks/common/rv32_zkn/`, outside the upstream submodule. Preserve BearSSL API/context compatibility when editing them.
 - `test` runs functional comparisons/known-answer checks and emits `TEST <name> <PASS|FAIL>` rows. Review reported cases as well as process status when changing the test harness.
-- `bench` compares software and crypto primitive workloads. `tls` compares TLS 1.2 client/server loopback workloads in simulation, without a network service.
+- `bench` compares software and crypto primitive workloads. `tls` compares TLS 1.2 RSA-1024 client/server loopback workloads in simulation, without a network service.
 - Benchmark modes reuse `BENCH` and print ELF section sizes using cross-toolchain `size`. Preserve separate reference/crypto architectures and equivalent workloads.
 - Builds: `build/benchmarks/bearssl/{test,bench_reference,bench_crypto,tls_reference,tls_crypto}/`.
 - Functional/primitive runs: **262144** bytes RAM, **100000000** cycles. TLS: **524288** bytes, **500000000** cycles. Increasing RAM does not increase the common runtime's 4 KiB stack.
-- TLS fixtures are in `harness/`. Regenerate them only when required, using the provided generation script and its dependencies; ordinary runs use existing fixtures.
+- TLS fixtures (`tls_rsa1024.h`) and generator (`gen_tls_rsa1024.sh`) are in `harness/`. Regenerate fixtures only when required; ordinary runs use existing fixtures.
+
+### Mbed TLS (4.3 / TF-PSA-Crypto)
+
+```sh
+make test-mbedtls
+make benchmark-mbedtls
+make benchmark-mbedtls-tls
+```
+
+- All three Make targets build the simulator first. Runner: `tb/benchmarks/mbedtls/run.py`, modes `test`, `bench`, `tls`. Direct Python invocation requires an existing simulator binary.
+- Out-of-tree integration: in `crypto` builds, the runner swaps upstream builtin `{aes.c, gcm.c, sha256.c, sha512.c, chacha20.c}` for thin adapters in `tb/benchmarks/mbedtls/crypto/` backed by `tb/benchmarks/common/rv32_zkn/`. Upstream submodules remain clean and unmodified.
+- Required PSA driver wrappers and config-check headers are generated automatically into `build/benchmarks/mbedtls/gen/` by `run.py` using Mbed TLS's own Python generator scripts.
+- Bare-metal runtime (`harness/mbedtls_baremetal.h`) provides a static buffer allocator (`MBEDTLS_MEMORY_BUFFER_ALLOC_C`), deterministic test RNG (`mbedtls_psa_external_get_random`), and `_exit` to exit MMIO (`0x10000000`).
+- `test` runs PSA/crypto KATs (`TEST <name> <PASS|FAIL>`). `bench` compares software vs crypto primitives (AES-CBC/CTR/GCM/CMAC, SHA-256/512, HMAC, HKDF-SHA256, ChaCha20, ChaCha20-Poly1305). `tls` compares TLS 1.2 AES-GCM, TLS 1.3 AES-GCM, and TLS 1.3 ChaCha20-Poly1305 PSK loopback handshakes and records.
+- Builds: `build/benchmarks/mbedtls/{gen,test,bench_reference,bench_crypto,tls_reference,tls_crypto}/`.
+- Functional/primitive runs: **524288** bytes RAM, **100000000** cycles. TLS: **786432** bytes RAM, **200000000** cycles.
 
 ### Performance changes
 
@@ -299,7 +330,7 @@ make benchmark-bearssl-tls
 
 | Symptom | First checks |
 | --- | --- |
-| Missing core, tests, or BearSSL headers | Submodule initialization and revisions |
+| Missing core, tests, BearSSL, or Mbed TLS headers | Recursive submodule initialization (`git submodule update --init --recursive`) and revisions |
 | Missing `cocotb-config` or unsupported Python API | Active Python environment, Cocotb version, executable `PATH` |
 | Assembler rejects CSR/crypto instructions | `-march`, `_zicsr`, toolchain capabilities, selected variant |
 | Compile/link failure | First compiler error, include/source lists, target libc/libgcc, linker map, RAM/stack assertion |
@@ -311,4 +342,4 @@ make benchmark-bearssl-tls
 
 - Reproduce with the narrowest target; generate waveforms when timing matters. Do not hide failures by weakening checks, swallowing exit codes, or blindly raising timeouts.
 - Clean only affected build outputs when investigating stale artifacts. `make distclean` removes the entire build tree, including tools installed under `build/`, waves, and other simulation outputs; it is not a routine prerequisite.
-- Before finishing, review the final diff for unrelated edits/generated files. Summarize validation and remaining limitations, including checks that could not run.
+- Before finishing, review the final diff for unrelated edits/generated files, and update `AGENTS.md` if the change alters architecture, shared libraries, workloads, or verification workflows. Summarize validation and remaining limitations, including checks that could not run.

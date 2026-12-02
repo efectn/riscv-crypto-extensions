@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BEARSSL = HERE / "bearssl"
 CRYPTO_DIR = HERE / "crypto"
+SHARED_CRYPTO_DIR = ROOT / "tb/benchmarks/common/rv32_zkn"
 HARNESS_DIR = HERE / "harness"
 COMMON_DIR = ROOT / "tb/benchmarks/algorithms/common"
 BUILD = ROOT / "build/benchmarks/bearssl"
@@ -63,7 +64,7 @@ BEARSSL_SW_SRCS = [
     "src/symcipher/chacha20_ct.c",
 ]
 
-RV32ZKN_SRCS = sorted(CRYPTO_DIR.glob("*.c"))
+RV32ZKN_SRCS = sorted(SHARED_CRYPTO_DIR.glob("*.c")) + sorted(CRYPTO_DIR.glob("*.c"))
 
 
 def run(command, check=True):
@@ -98,7 +99,7 @@ def compile_elf(name, arch, sources, defines=(), extra_includes=(), mem_size=MEM
         "-DBR_LE_UNALIGNED=0", "-DBR_BE_UNALIGNED=0", "-DBR_64=0", "-DBR_LOMUL=0",
         *defines,
         f"-I{BEARSSL / 'inc'}", f"-I{BEARSSL / 'src'}",
-        f"-I{CRYPTO_DIR}", f"-I{HARNESS_DIR}", f"-I{COMMON_DIR}",
+        f"-I{CRYPTO_DIR}", f"-I{SHARED_CRYPTO_DIR}", f"-I{HARNESS_DIR}", f"-I{COMMON_DIR}",
         *(f"-I{inc}" for inc in extra_includes),
         "-nostdlib", "-nostartfiles", "-static", "-Wl,--gc-sections",
         f"-Wl,--defsym=__memory_size={mem_size}",

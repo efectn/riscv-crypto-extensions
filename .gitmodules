@@ -7,3 +7,6 @@
 [submodule "tb/benchmarks/bearssl/bearssl"]
 	path = tb/benchmarks/bearssl/bearssl
 	url = https://www.bearssl.org/git/BearSSL
+[submodule "tb/benchmarks/mbedtls/mbedtls"]
+	path = tb/benchmarks/mbedtls/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls.git

@@ -1,0 +1,18 @@
+#ifndef MBEDTLS_BENCH_CONFIG_H
+#define MBEDTLS_BENCH_CONFIG_H
+
+/* Bare-metal TLS 1.2 + TLS 1.3 (PSK, zero OS/socket/time dependencies) */
+#define MBEDTLS_SSL_TLS_C
+#define MBEDTLS_SSL_CLI_C
+#define MBEDTLS_SSL_SRV_C
+#define MBEDTLS_SSL_PROTO_TLS1_2
+#define MBEDTLS_SSL_PROTO_TLS1_3
+#define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
+#define MBEDTLS_KEY_EXCHANGE_PSK_ENABLED
+#define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_ENABLED
+
+/* Compact record buffers for bare-metal RAM */
+#define MBEDTLS_SSL_IN_CONTENT_LEN          4096
+#define MBEDTLS_SSL_OUT_CONTENT_LEN         4096
+
+#endif /* MBEDTLS_BENCH_CONFIG_H */

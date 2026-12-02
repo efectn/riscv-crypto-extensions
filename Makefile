@@ -103,7 +103,7 @@ SIM_ARGS += --trace --trace-file $(WAVE_FILE)
 endif
 
 .PHONY: all test bitmap nist-hash sm3-hash clmul xperm wave list distclean help cv32e40x-build cv32e40x-run
-.PHONY: firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls FORCE
+.PHONY: firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls FORCE
 all: test
 
 test:
@@ -153,6 +153,15 @@ benchmark-bearssl: cv32e40x-build
 benchmark-bearssl-tls: cv32e40x-build
 	python3 tb/benchmarks/bearssl/run.py tls
 
+test-mbedtls: cv32e40x-build
+	python3 tb/benchmarks/mbedtls/run.py test
+
+benchmark-mbedtls: cv32e40x-build
+	python3 tb/benchmarks/mbedtls/run.py bench
+
+benchmark-mbedtls-tls: cv32e40x-build
+	python3 tb/benchmarks/mbedtls/run.py tls
+
 wave:
 	@if [ -f $(WAVE_FILE) ]; then gtkwave $(WAVE_FILE); else echo "$(WAVE_FILE) not found. Run: make test TEST=$(TEST) WAVES=1"; fi
 
@@ -169,6 +178,9 @@ list:
 	@echo "  make test-bearssl  # run BearSSL RV32 Zkn functional tests"
 	@echo "  make benchmark-bearssl  # run BearSSL RV32 Zkn benchmarks"
 	@echo "  make benchmark-bearssl-tls  # run BearSSL TLS 1.2 loopback benchmark"
+	@echo "  make test-mbedtls  # run Mbed TLS 4.x RV32 Zkn functional tests"
+	@echo "  make benchmark-mbedtls  # run Mbed TLS 4.x RV32 Zkn benchmarks"
+	@echo "  make benchmark-mbedtls-tls  # run Mbed TLS 4.x TLS 1.2/1.3 loopback benchmark"
 
 distclean:
 	rm -rf $(BUILD_DIR) $(WAVE_DIR) sim_build __pycache__ tb/cocotb/__pycache__
@@ -178,7 +190,7 @@ help: list
 
 # The standalone C++ simulator does not require cocotb.
 ifneq ($(strip $(MAKECMDGOALS)),)
-ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls help list,$(MAKECMDGOALS))),)
+ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls help list,$(MAKECMDGOALS))),)
 SKIP_COCOTB := 1
 endif
 endif
