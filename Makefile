@@ -103,7 +103,7 @@ SIM_ARGS += --trace --trace-file $(WAVE_FILE)
 endif
 
 .PHONY: all test bitmap nist-hash sm3-hash clmul xperm wave list distclean help cv32e40x-build cv32e40x-run
-.PHONY: firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls FORCE
+.PHONY: firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot FORCE
 all: test
 
 test:
@@ -174,6 +174,12 @@ benchmark-wolfssl-tls: cv32e40x-build
 benchmark-wolfssl-dtls: cv32e40x-build
 	python3 tb/benchmarks/wolfssl/run.py dtls
 
+test-wolfboot: cv32e40x-build
+	python3 tb/benchmarks/wolfboot/run.py test
+
+benchmark-wolfboot: cv32e40x-build
+	python3 tb/benchmarks/wolfboot/run.py bench
+
 wave:
 	@if [ -f $(WAVE_FILE) ]; then gtkwave $(WAVE_FILE); else echo "$(WAVE_FILE) not found. Run: make test TEST=$(TEST) WAVES=1"; fi
 
@@ -197,6 +203,8 @@ list:
 	@echo "  make benchmark-wolfssl  # run wolfCrypt RV32 Zkn+Zks benchmarks"
 	@echo "  make benchmark-wolfssl-tls  # run wolfSSL TLS 1.2/1.3 loopback benchmark"
 	@echo "  make benchmark-wolfssl-dtls  # run wolfSSL DTLS 1.3 loopback benchmark"
+	@echo "  make test-wolfboot  # run wolfBoot RV32 Zkn security tests"
+	@echo "  make benchmark-wolfboot  # run wolfBoot Secure Boot & OTA benchmarks"
 
 distclean:
 	rm -rf $(BUILD_DIR) $(WAVE_DIR) sim_build __pycache__ tb/cocotb/__pycache__
@@ -206,7 +214,7 @@ help: list
 
 # The standalone C++ simulator does not require cocotb.
 ifneq ($(strip $(MAKECMDGOALS)),)
-ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls help list,$(MAKECMDGOALS))),)
+ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot help list,$(MAKECMDGOALS))),)
 SKIP_COCOTB := 1
 endif
 endif

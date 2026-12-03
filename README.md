@@ -75,10 +75,10 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
         - [x] Add algorithm benchmarks from https://github.com/riscv/riscv-crypto/tree/main/benchmarks
         - [ ] Real-world benchmarks
             - [x] MBed TLS
-            - [ ] wolfSSL/wolfCrypt/wolfBoot and other wolf applications
+            - [x] wolfSSL/wolfCrypt/wolfBoot and other wolf applications
                 - [x] wolfSSL
                 - [x] wolfCrypt
-                - [ ] wolfBoot
+                - [x] wolfBoot
             - [x] BearSSL
             - [ ] MCUboot
 - [ ] FPGA synthesis and implementation

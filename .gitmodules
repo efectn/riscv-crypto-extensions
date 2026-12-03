@@ -13,3 +13,6 @@
 [submodule "tb/benchmarks/wolfssl/wolfssl"]
 	path = tb/benchmarks/wolfssl/wolfssl
 	url = https://github.com/wolfSSL/wolfssl.git
+[submodule "tb/benchmarks/wolfboot/wolfboot"]
+	path = tb/benchmarks/wolfboot/wolfboot
+	url = https://github.com/wolfSSL/wolfBoot.git
