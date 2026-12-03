@@ -66,6 +66,33 @@ static inline void rv32_xor_block16(uint8_t out[16], const uint8_t a[16], const 
 /* --- GHASH (Zbkc + Zbkb) --- */
 void rv32_ghash_update(uint8_t y[16], const uint8_t h[16],
                        const uint8_t *data, size_t len);
+void rv32_gcm_j0(const uint8_t h[16], const uint8_t *iv, size_t iv_len,
+                 uint8_t j0[16]);
+
+/* --- AES-GCM & AES-CCM one-shot AEAD (Zkne + Zbkc + Zbkb) --- */
+int rv32_aes_gcm_encrypt(unsigned num_rounds, const uint32_t *skey,
+                         const uint8_t *iv, size_t iv_len,
+                         const uint8_t *aad, size_t aad_len,
+                         const uint8_t *in, uint8_t *out, size_t len,
+                         uint8_t *tag, size_t tag_len);
+int rv32_aes_gcm_decrypt(unsigned num_rounds, const uint32_t *skey,
+                         const uint8_t *iv, size_t iv_len,
+                         const uint8_t *aad, size_t aad_len,
+                         const uint8_t *in, uint8_t *out, size_t len,
+                         const uint8_t *tag, size_t tag_len);
+int rv32_aes_ccm_encrypt(unsigned num_rounds, const uint32_t *skey,
+                         const uint8_t *nonce, size_t nonce_len,
+                         const uint8_t *aad, size_t aad_len,
+                         const uint8_t *in, uint8_t *out, size_t len,
+                         uint8_t *tag, size_t tag_len);
+int rv32_aes_ccm_decrypt(unsigned num_rounds, const uint32_t *skey,
+                         const uint8_t *nonce, size_t nonce_len,
+                         const uint8_t *aad, size_t aad_len,
+                         const uint8_t *in, uint8_t *out, size_t len,
+                         const uint8_t *tag, size_t tag_len);
+int rv32_aes_cmac(const uint8_t *key, size_t key_len,
+                  const uint8_t *in, size_t in_len,
+                  uint8_t *out, size_t out_len);
 
 /* --- SHA-256 & SHA-512 (Zknh + Zbkb) --- */
 void rv32_sha256_compress(uint32_t state[8], const uint8_t block[64]);

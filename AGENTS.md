@@ -7,7 +7,7 @@ Repository context and working rules for coding agents. Run commands from the re
 Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog as a coprocessor to **CV32E40X**, connected through **CV-X-IF**. Verify instruction semantics with Cocotb and ACT4 tests against Sail, then evaluate algorithms and application workloads on the integrated Verilator model.
 
 - Current architecture: RV32, seven functional units, one outstanding coprocessor instruction.
-- Existing workloads: standalone algorithms (AES, SHA-256, SHA-512, SM3, SM4, ChaCha20), **BearSSL** (functional tests, primitive benchmarks, TLS 1.2 RSA-1024 loopback), and **Mbed TLS 4.3 / TF-PSA-Crypto** (functional tests, primitive benchmarks, TLS 1.2 & TLS 1.3 PSK loopback), sharing a common RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`).
+- Existing workloads: standalone algorithms (AES, SHA-256, SHA-512, SM3, SM4, ChaCha20), **BearSSL** (functional tests, primitive benchmarks, TLS 1.2 RSA-1024 loopback), **Mbed TLS 4.3 / TF-PSA-Crypto** (functional tests, primitive benchmarks, TLS 1.2 & TLS 1.3 PSK loopback), and **wolfSSL / wolfCrypt** (functional tests, primitive benchmarks including SM3/SM4/CCM/PBKDF2/DRBG/Ed25519, TLS 1.2/1.3 loopback including `TLS_SM4_GCM_SM3`, and DTLS 1.3 loopback), sharing common RV32 `Zkn` (`tb/benchmarks/common/rv32_zkn/`) and `Zks` (`tb/benchmarks/common/rv32_zks/`) cores.
 - Future work includes `Zkr`, FPGA implementation, multiple outstanding instructions, CVA6, and RV64. Do not assume these features exist.
 - Treat executable RTL, Makefile recipes, and runner scripts as the source of truth for current behavior. README roadmap items and command descriptions can lag behind implementation.
 
@@ -39,13 +39,17 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `software/examples/` | Small firmware examples, including `crypto_smoke.c` |
 | `tb/cocotb/` | Unit and coprocessor tests with Python reference models |
 | `tb/integration/act4/` | ACT4 runner and its separate runtime/linker configuration |
-| `tb/benchmarks/common/rv32_zkn/` | Shared library-independent RV32 `Zkn` crypto primitives (AES, GHASH, SHA-256/512, ChaCha20) |
+| `tb/benchmarks/common/rv32_zkn/` | Shared library-independent RV32 `Zkn` crypto primitives (AES, AES-GCM/CCM, GHASH, SHA-256/512, ChaCha20) |
+| `tb/benchmarks/common/rv32_zks/` | Shared library-independent RV32 `Zks` crypto primitives (SM3, SM4-ECB/CBC/CTR/GCM) |
 | `tb/benchmarks/algorithms/` | Algorithm implementations, vectors, runner, and shared `common/bench.{c,h}` |
 | `tb/benchmarks/bearssl/crypto/` | Thin BearSSL vtable adapters over `tb/benchmarks/common/rv32_zkn/` |
 | `tb/benchmarks/bearssl/harness/` | BearSSL tests, benchmarks, TLS 1.2 workload, and RSA-1024 fixtures/generator |
 | `tb/benchmarks/mbedtls/config/` | Bare-metal Mbed TLS 4.3 / TF-PSA-Crypto configuration headers |
 | `tb/benchmarks/mbedtls/crypto/` | Thin Mbed TLS builtin adapters over `tb/benchmarks/common/rv32_zkn/` |
 | `tb/benchmarks/mbedtls/harness/` | Mbed TLS bare-metal runtime, functional tests, primitive and TLS 1.2/1.3 benchmarks |
+| `tb/benchmarks/wolfssl/config/` | Bare-metal wolfSSL / wolfCrypt `user_settings.h` configuration |
+| `tb/benchmarks/wolfssl/crypto/` | Thin `WOLF_CRYPTO_CB` adapter (`wolfcrypt_rv32_cb.c`) over `rv32_zkn`/`rv32_zks` plus SM3/SM4 providers |
+| `tb/benchmarks/wolfssl/harness/` | wolfSSL bare-metal runtime, wolfCrypt tests/benchmarks, TLS 1.2/1.3 and DTLS 1.3 loopback benchmarks |
 | `sim/` | Additional simulator file lists; check consumers before changing them |
 | `Makefile` | Test, simulator, firmware, compliance, and benchmark entry points |
 
@@ -268,11 +272,12 @@ Use shared `tb/benchmarks/algorithms/common/bench.h` and `bench.c`:
 - Counters must be nonzero for a passing row. Byte count zero is valid for overhead and non-byte workloads such as setup/handshake.
 - Tables report cycles, instructions, CPI, cycles/byte, bytes/cycle, and reference-cycles/crypto-cycles speedup. Byte-normalized metrics are omitted for zero-byte workloads.
 
-### Shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`)
+### Shared RV32 `Zkn` & `Zks` cores (`tb/benchmarks/common/rv32_zkn/`, `rv32_zks/`)
 
-- Library-independent RV32 scalar crypto implementation shared by BearSSL, Mbed TLS, and any future application benchmarks.
-- Provides: AES (`keysched_enc/dec`, `encrypt/decrypt_block`, `cbc_encrypt/decrypt`, `ctr_blocks`, `ctr32_crypt`), GHASH (`rv32_ghash_update` via `clmul`/`clmulh`/`brev8`), SHA-256 and SHA-512 (`init`, `update`, `compress`, `finish`), ChaCha20 (`rv32_chacha20_crypt`), and endian/block-XOR helpers in `rv32_zkn.h`.
-- Keep all algorithm math and RISC-V intrinsics here; library adapters should only translate context layouts, vtables, and API error codes.
+- Library-independent RV32 scalar crypto implementations shared by BearSSL, Mbed TLS, wolfSSL/wolfCrypt, and future application benchmarks.
+- `rv32_zkn/` provides: AES (`keysched_enc/dec`, `encrypt/decrypt_block`, `cbc_encrypt/decrypt`, `ctr_blocks`, `ctr32_crypt`), one-shot AEAD (`rv32_aes_gcm_{encrypt,decrypt}`, `rv32_aes_ccm_{encrypt,decrypt}`), GHASH (`rv32_ghash_update`, `rv32_gcm_j0` via `clmul`/`clmulh`/`brev8`), SHA-256 and SHA-512 (`init`, `update`, `compress`, `finish`), ChaCha20 (`rv32_chacha20_crypt`), and endian/block-XOR helpers in `rv32_zkn.h`.
+- `rv32_zks/` provides: SM3 (`rv32_sm3_{init,compress,update,finish}` via `sm3p0`/`sm3p1`/`rol`/`rev8`) and SM4 (`rv32_sm4_{keysched_enc/dec,crypt_block,ecb_crypt,cbc_encrypt/decrypt,ctr_crypt,gcm_encrypt/decrypt}` via `sm4ks`/`sm4ed` + `rv32_ghash_update`).
+- Keep all algorithm math and RISC-V intrinsics in these common cores; library adapters should only translate context layouts, callbacks/vtables, and API error codes.
 
 ### BearSSL
 
@@ -306,6 +311,22 @@ make benchmark-mbedtls-tls
 - `test` runs PSA/crypto KATs (`TEST <name> <PASS|FAIL>`). `bench` compares software vs crypto primitives (AES-CBC/CTR/GCM/CMAC, SHA-256/512, HMAC, HKDF-SHA256, ChaCha20, ChaCha20-Poly1305). `tls` compares TLS 1.2 AES-GCM, TLS 1.3 AES-GCM, and TLS 1.3 ChaCha20-Poly1305 PSK loopback handshakes and records.
 - Builds: `build/benchmarks/mbedtls/{gen,test,bench_reference,bench_crypto,tls_reference,tls_crypto}/`.
 - Functional/primitive runs: **524288** bytes RAM, **100000000** cycles. TLS: **786432** bytes RAM, **200000000** cycles.
+
+### wolfSSL / wolfCrypt
+
+```sh
+make test-wolfssl
+make benchmark-wolfssl
+make benchmark-wolfssl-tls
+make benchmark-wolfssl-dtls
+```
+
+- All four Make targets build the simulator first. Runner: `tb/benchmarks/wolfssl/run.py`, modes `test`, `bench`, `tls`, `tls-ecdsa`, `dtls`. Direct Python invocation requires an existing simulator binary.
+- Out-of-tree integration: `crypto/wolfcrypt_rv32_cb.c` registers a `WOLF_CRYPTO_CB` device (`RV32_CRYPTO_DEVID`) with `WOLF_CRYPTO_CB_SETKEY`, `WOLF_CRYPTO_CB_FIND`, and `WC_AES_DIRECT_CRYPTO_CB`, delegating AES (ECB/CBC/CTR/GCM/CCM), SHA-224/256/384/512, ChaCha20-Poly1305, SM3, and SM4 (ECB/CBC/CTR/GCM) to `tb/benchmarks/common/rv32_zkn/` and `tb/benchmarks/common/rv32_zks/`. Local `include/wolfssl/wolfcrypt/{sm3,sm4}.h` and `crypto/{sm3,sm4}_wolfcrypt.c` provide wolfCrypt SM3/SM4 APIs without modifying the upstream `wolfssl` submodule.
+- Crypto builds use `-march=rv32im_zicsr_zbkb_zbkc_zbkx_zknd_zkne_zknh_zksed_zksh`; reference builds use `-march=rv32im_zicsr` with `WC_NO_CACHE_RESISTANT` and `GCM_TABLE_4BIT`.
+- `test` runs KATs and SW-vs-HW cross-checks (`TEST <name> <PASS|FAIL>`). `bench` compares primitives (AES-CBC/CTR/GCM/CCM/ECB/CMAC, SHA-256/512, HMAC, HKDF, PBKDF2-SHA256, Hash_DRBG, ChaCha20/Poly1305, SM3, HMAC-SM3, SM4-CBC/CTR/GCM, Ed25519). `tls` compares TLS 1.2 AES-GCM, TLS 1.3 AES-GCM, TLS 1.3 ChaCha20-Poly1305, and TLS 1.3 `TLS_SM4_GCM_SM3` PSK loopback (`tls-ecdsa` adds certified ECDHE-P256 + ECDSA-P256). `dtls` compares DTLS 1.3 AES-GCM and ChaCha20-Poly1305 PSK loopback.
+- Builds: `build/benchmarks/wolfssl/{test,bench_reference,bench_crypto,tls_reference,tls_crypto,dtls_reference,dtls_crypto}/`.
+- Functional/primitive runs: **524288** bytes RAM, **100000000** cycles. TLS/DTLS: **1572864** bytes RAM, **500000000** cycles.
 
 ### Performance changes
 
