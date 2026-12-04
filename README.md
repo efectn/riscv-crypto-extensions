@@ -73,14 +73,14 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
             - [ ] Benchmark them with chained and (in)dependent instructions
             - [ ] Some benchmarks to demostrate XIF, contreoller and datapath performance maybe?
         - [x] Add algorithm benchmarks from https://github.com/riscv/riscv-crypto/tree/main/benchmarks
-        - [ ] Real-world benchmarks
+        - [x] Real-world benchmarks
             - [x] MBed TLS
             - [x] wolfSSL/wolfCrypt/wolfBoot and other wolf applications
                 - [x] wolfSSL
                 - [x] wolfCrypt
                 - [x] wolfBoot
             - [x] BearSSL
-            - [ ] MCUboot
+            - [x] MCUboot
 - [ ] FPGA synthesis and implementation
     - [ ] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
     - [ ] Perhaps convert SBOXes to BRAMs to reduce area

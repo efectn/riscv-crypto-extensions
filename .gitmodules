@@ -16,3 +16,6 @@
 [submodule "tb/benchmarks/wolfboot/wolfboot"]
 	path = tb/benchmarks/wolfboot/wolfboot
 	url = https://github.com/wolfSSL/wolfBoot.git
+[submodule "tb/benchmarks/mcuboot/mcuboot"]
+	path = tb/benchmarks/mcuboot/mcuboot
+	url = https://github.com/mcu-tools/mcuboot.git

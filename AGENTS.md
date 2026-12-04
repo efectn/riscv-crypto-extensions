@@ -7,7 +7,7 @@ Repository context and working rules for coding agents. Run commands from the re
 Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog as a coprocessor to **CV32E40X**, connected through **CV-X-IF**. Verify instruction semantics with Cocotb and ACT4 tests against Sail, then evaluate algorithms and application workloads on the integrated Verilator model.
 
 - Current architecture: RV32, seven functional units, one outstanding coprocessor instruction.
-- Existing workloads: standalone algorithms (AES, SHA-256, SHA-512, SM3, SM4, ChaCha20), **BearSSL** (functional tests, primitive benchmarks, TLS 1.2 RSA-1024 loopback), **Mbed TLS 4.3 / TF-PSA-Crypto** (functional tests, primitive benchmarks, TLS 1.2 & TLS 1.3 PSK loopback), **wolfSSL / wolfCrypt** (functional tests, primitive benchmarks including SM3/SM4/CCM/PBKDF2/DRBG/Ed25519, TLS 1.2/1.3 loopback including `TLS_SM4_GCM_SM3`, and DTLS 1.3 loopback), and **wolfBoot** (secure boot integrity/authenticity security tests and encrypted external-flash OTA benchmarks), sharing common RV32 `Zkn` (`tb/benchmarks/common/rv32_zkn/`) and `Zks` (`tb/benchmarks/common/rv32_zks/`) cores.
+- Existing workloads: standalone algorithms (AES, SHA-256, SHA-512, SM3, SM4, ChaCha20), **BearSSL** (functional tests, primitive benchmarks, TLS 1.2 RSA-1024 loopback), **Mbed TLS 4.3 / TF-PSA-Crypto** (functional tests, primitive benchmarks, TLS 1.2 & TLS 1.3 PSK loopback), **wolfSSL / wolfCrypt** (functional tests, primitive benchmarks including SM3/SM4/CCM/PBKDF2/DRBG/Ed25519, TLS 1.2/1.3 loopback including `TLS_SM4_GCM_SM3`, and DTLS 1.3 loopback), **wolfBoot** (secure boot integrity/authenticity security tests and encrypted external-flash OTA benchmarks), and **MCUboot** (end-to-end `boot_go` security/anti-rollback/revert/power-fail tests and Swap-Using-Move vs Overwrite-Only benchmarks with AES-KW/ECIES-P256), sharing common RV32 `Zkn` (`tb/benchmarks/common/rv32_zkn/`) and `Zks` (`tb/benchmarks/common/rv32_zks/`) cores.
 - Future work includes `Zkr`, FPGA implementation, multiple outstanding instructions, CVA6, and RV64. Do not assume these features exist.
 - Treat executable RTL, Makefile recipes, and runner scripts as the source of truth for current behavior. README roadmap items and command descriptions can lag behind implementation.
 
@@ -15,7 +15,7 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 
 - Inspect affected RTL, tests, and build recipes before editing. Preserve unrelated local changes, including staged changes and untracked project files.
 - Keep changes focused on the requested behavior. Do not bundle unrelated refactors or dependency updates.
-- CV32E40X (`rtl/cv32e40x`), ACT4 tests (`tb/integration/act4/riscv-arch-tests`), BearSSL (`tb/benchmarks/bearssl/bearssl`), Mbed TLS (`tb/benchmarks/mbedtls/mbedtls`, including its nested `tf-psa-crypto` and `framework` submodules), wolfSSL (`tb/benchmarks/wolfssl/wolfssl`), and wolfBoot (`tb/benchmarks/wolfboot/wolfboot`) are Git submodules. Prefer changes in local wrappers, configuration, adapters, and harnesses. Modify upstream sources or submodule revisions only when needed for the task, and explain why.
+- CV32E40X (`rtl/cv32e40x`), ACT4 tests (`tb/integration/act4/riscv-arch-tests`), BearSSL (`tb/benchmarks/bearssl/bearssl`), Mbed TLS (`tb/benchmarks/mbedtls/mbedtls`, including its nested `tf-psa-crypto` and `framework` submodules), wolfSSL (`tb/benchmarks/wolfssl/wolfssl`), wolfBoot (`tb/benchmarks/wolfboot/wolfboot`), and MCUboot (`tb/benchmarks/mcuboot/mcuboot`) are Git submodules. Prefer changes in local wrappers, configuration, adapters, and harnesses. Modify upstream sources or submodule revisions only when needed for the task, and explain why.
 - **Reuse the shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`):** Put all library-independent RV32 scalar crypto implementations (AES key schedule/block/CBC/CTR, GHASH, SHA-256/512 init/update/compress/finish, ChaCha20) in `tb/benchmarks/common/rv32_zkn/`. Keep library-specific adapters (`tb/benchmarks/bearssl/crypto/`, `tb/benchmarks/mbedtls/crypto/`, and any future library integrations) as thin API/vtable wrappers with no duplicated crypto math or RISC-V intrinsics.
 - **Keep `AGENTS.md` dynamically updated:** Whenever a task introduces significant architectural changes, new submodules or workloads, new Make targets, shared libraries, protocol/memory-layout updates, or changed verification workflows, update the relevant sections of `AGENTS.md` in the same change. Record only verified, concrete facts and keep entries concise.
 - Keep generated ELF, VMEM, maps, logs, and simulator builds under `build/`. Cocotb waveforms go under `waves/`; the standalone simulator currently writes `waveform.vcd` in its working directory. Do not commit generated outputs.
@@ -53,6 +53,9 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `tb/benchmarks/wolfboot/config/` | Bare-metal wolfBoot virtual flash map (`target.h`) and wolfCrypt `user_settings.h` |
 | `tb/benchmarks/wolfboot/hal/` | Static `.bss` RAM-backed internal + external flash HAL and runtime keystore (`hal_rv32_sim.{c,h}`) |
 | `tb/benchmarks/wolfboot/harness/` | Host fixture generator (`gen_boot_images.py`), security tests (`test_wolfboot.c`), and Secure Boot / OTA benchmarks (`bench_wolfboot.c`) |
+| `tb/benchmarks/mcuboot/config/` | Bare-metal MCUboot configuration (`mcuboot_config.h`, `sysflash.h`, `mcuboot_psa_config.h`) and RFC 3394 PSA AES-KW override (`bootutil/crypto/aes_kw.h`) |
+| `tb/benchmarks/mcuboot/hal/` | Static `.bss` RAM-backed flash map backend with write-fault power-fail injection (`hal_flash_sim.c`) and key/security-counter HAL (`hal_keys_sim.c`) |
+| `tb/benchmarks/mcuboot/harness/` | `imgtool.py` fixture generator (`gen_mcuboot_images.py`), security/rollback/power-fail tests (`test_mcuboot.c`), and end-to-end `boot_go`/crypto-phase benchmarks (`bench_mcuboot.c`) |
 | `sim/` | Additional simulator file lists; check consumers before changing them |
 | `Makefile` | Test, simulator, firmware, compliance, and benchmark entry points |
 
@@ -345,6 +348,21 @@ make benchmark-wolfboot
 - `hal/hal_rv32_sim.c` emulates internal (`PART_BOOT`) and external (`PART_UPDATE`, `PART_SWAP`, `EXT_ENCRYPTED`) flash in static `.bss` (`WOLFBOOT_SECTOR_SIZE=4096`, `WOLFBOOT_PARTITION_SIZE=81920`).
 - `test` runs 8 functional and negative security tests (`boot-integrity-sha256-{valid,tamper}`, `boot-auth-ed25519-{valid,badsig}`, `boot-auth-ecc256-{valid,badsig}`, `ota-decrypt-{aes128,chacha20}`). `bench` compares `reference` (`rv32im_zicsr`) vs `crypto` for cold-boot integrity (`boot-sha256/384-{16k,64k}`), authenticity (`boot-auth-{ed25519,ecc256}`), encrypted OTA decrypt (`ota-{aes128,aes256,chacha20}-{16k,64k}`), and ELF section sizes.
 - Builds: `build/benchmarks/wolfboot/{host_tools,gen,test_*,bench_*_{ref,crypto}}/`. RAM: **1048576** bytes; cycle limit: **200000000**.
+
+### MCUboot
+
+```sh
+make test-mcuboot
+make benchmark-mcuboot
+```
+
+- Both Make targets build the simulator first. Runner: `tb/benchmarks/mcuboot/run.py`, modes `test` and `bench`, executing profiles and variants in parallel across host CPU cores via `ThreadPoolExecutor`. Direct Python invocation requires an existing simulator binary.
+- Zero-duplication crypto integration: uses `MCUBOOT_USE_PSA_CRYPTO` backed by the existing `tb/benchmarks/mbedtls/mbedtls/tf-psa-crypto` submodule; `crypto` builds swap upstream builtin `{aes.c, gcm.c, sha256.c, sha512.c, chacha20.c}` for `tb/benchmarks/mbedtls/crypto/` + `tb/benchmarks/common/rv32_zkn/`. A local `config/bootutil/crypto/aes_kw.h` implements RFC 3394 AES-KW unwrap over `PSA_ALG_ECB_NO_PADDING` (exercising `Zknd` `aes32dsmi`/`aes32dsi` in crypto builds). Upstream `mcuboot` submodule remains unmodified.
+- Four compile-time bootloader profiles are verified: `rsa2048_sha256_kw_swap` (`SWAP_USING_MOVE` + `HW_ROLLBACK_PROT`), `rsa2048_sha256_kw_overwrite` (`OVERWRITE_ONLY`), `ecdsa384_sha384_kw256_swap`, and `ecdsa256_sha256_ecies_swap`.
+- `harness/gen_mcuboot_images.py` invokes MCUboot's official `scripts/imgtool.py` (with an optional `cbor2` stub when `--boot-record` is unused) to generate 16 KiB / 64 KiB signed, encrypted, and security-counter-protected C fixtures into `build/benchmarks/mcuboot/gen/`.
+- `hal/hal_flash_sim.c` emulates Primary (80 KiB), Secondary (80 KiB), and Scratch (4 KiB) flash areas in static `.bss` (`4096 B` sectors, `4 B` align, `0xFF` erased) with a write-fault injection hook for mid-swap power-fail recovery testing.
+- `test` runs 15 functional, security, anti-rollback, revert, and power-fail recovery tests (`TEST <name> <PASS|FAIL>`). `bench` compares `reference` (`rv32im_zicsr`) vs `crypto` across isolated MCUboot crypto phases (`boot-hash-sha256/384`, `boot-kw128/256-unwrap`, `boot-aes128/256-ctr`, `boot-ecies-p256-unwrap`), end-to-end `boot_go()` cold-boot, encrypted Swap-Using-Move vs Overwrite-Only OTA, encrypted revert, and ELF section sizes.
+- Builds: `build/benchmarks/mcuboot/{gen,tf_psa_gen,test_*,bench_*_{ref,crypto}}/`. RAM: **1572864** bytes; cycle limit: **400000000**.
 
 ### Performance changes
 
