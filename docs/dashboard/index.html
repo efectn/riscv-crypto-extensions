@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RV32 Scalar Crypto Benchmarks</title>
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>RV32 Scalar Crypto Benchmarks</h1>
+        <p class="subtitle">CV32E40X + CV-X-IF Coprocessor · Zbkb / Zbkc / Zbkx / Zknd / Zkne / Zknh / Zksed / Zksh</p>
+      </div>
+      <div class="run-meta">
+        <span id="meta-commit" class="commit-id">commit: —</span>
+        <span id="meta-date">updated: —</span>
+        <a id="meta-run-link" class="text-link" href="#" target="_blank" rel="noopener" style="display:none;">Actions Run ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid" id="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Geometric mean speedup</div>
+        <div class="kpi-value" id="kpi-geomean">—</div>
+        <div class="kpi-sub" id="kpi-geomean-sub">Selected scope</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Peak speedup</div>
+        <div class="kpi-value" id="kpi-max">—</div>
+        <div class="kpi-sub" id="kpi-max-sub">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Passing workloads</div>
+        <div class="kpi-value" id="kpi-passed">—</div>
+        <div class="kpi-sub" id="kpi-suites-sub">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Runs shown</div>
+        <div class="kpi-value" id="kpi-history">—</div>
+        <div class="kpi-sub" id="kpi-history-sub">On this branch</div>
+      </div>
+    </section>
+
+    <section class="toolbar">
+      <div class="tabs" id="suite-tabs" role="group" aria-label="Benchmark suites"></div>
+      <div class="search-wrap">
+        <input id="search-input" type="search" aria-label="Filter workloads" placeholder="Filter workloads…" />
+      </div>
+    </section>
+
+    <section class="charts-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Workload speedup</h2>
+          <span class="hint">Reference cycles ÷ crypto cycles</span>
+        </div>
+        <div class="chart-box">
+          <canvas id="speedup-chart"></canvas>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>Reference and crypto cycles</h2>
+          <label class="toggle-label">
+            <input type="checkbox" id="log-scale-toggle" checked />
+            Log scale
+          </label>
+        </div>
+        <div class="chart-box">
+          <canvas id="cycles-chart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Benchmark trend</h2>
+        <div class="trend-controls">
+          <select id="trend-workload-select" aria-label="Trend workload"></select>
+          <select id="trend-metric-select" aria-label="Trend metric">
+            <option value="speedup">Speedup (×)</option>
+            <option value="crypto_cycles">Crypto Cycles</option>
+          </select>
+        </div>
+      </div>
+      <div class="chart-box chart-box-sm">
+        <canvas id="trend-chart"></canvas>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Run comparison</h2>
+        <span class="hint">Crypto cycles and speedup · Δ uses the nearest comparable run</span>
+      </div>
+      <div class="table-wrap">
+        <table id="compare-table">
+          <thead id="compare-thead"></thead>
+          <tbody id="compare-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Latest run metrics</h2>
+        <a id="raw-log-link" class="text-link" href="#" target="_blank" rel="noopener" style="display:none;">Raw Log ↗</a>
+      </div>
+      <div class="table-wrap">
+        <table id="detail-table">
+          <thead>
+            <tr>
+              <th>Suite</th>
+              <th>Workload</th>
+              <th class="num">Bytes</th>
+              <th class="num">Ref Cycles</th>
+              <th class="num">Crypto Cycles</th>
+              <th class="num">Ref Instr.</th>
+              <th class="num">Crypto Instr.</th>
+              <th class="num">Ref CPI</th>
+              <th class="num">Crypto CPI</th>
+              <th class="num">Crypto Cyc/B</th>
+              <th class="num">Speedup</th>
+            </tr>
+          </thead>
+          <tbody id="detail-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" id="sizes-panel" style="display:none;">
+      <div class="panel-header">
+        <h2>ELF section sizes (bytes)</h2>
+        <span class="hint">Bootloader .rodata includes embedded test firmware images</span>
+      </div>
+      <div class="table-wrap">
+        <table id="sizes-table">
+          <thead>
+            <tr>
+              <th>Suite</th>
+              <th>Binary / Profile</th>
+              <th class="num">.text</th>
+              <th class="num">.rodata</th>
+              <th class="num">.data</th>
+              <th class="num">.bss</th>
+              <th class="num">Total</th>
+            </tr>
+          </thead>
+          <tbody id="sizes-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Generated automatically by GitHub Actions · RV32 Scalar Cryptography Extension (CV32E40X Verilator model)
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Publish validated benchmark result artifacts and their run history."""
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tb/benchmarks/common"))
+import runner_common as rc  # noqa: E402
+
+SUITES = {
+    "algorithms": "Algorithms",
+    "bearssl-bench": "BearSSL Primitives",
+    "bearssl-tls": "BearSSL TLS 1.2",
+    "mbedtls-bench": "Mbed TLS Primitives",
+    "mbedtls-tls": "Mbed TLS TLS 1.2/1.3",
+    "wolfssl-bench": "wolfCrypt Primitives",
+    "wolfssl-tls": "wolfSSL TLS 1.2/1.3",
+    "wolfssl-tls-ecdsa": "wolfSSL TLS with ECDSA",
+    "wolfssl-dtls": "wolfSSL DTLS 1.3",
+    "wolfboot-bench": "wolfBoot Secure Boot",
+    "mcuboot-bench": "MCUboot Secure Boot",
+}
+
+
+def load_suite(path: Path) -> dict:
+    result = json.loads(path.read_text(encoding="utf-8"))
+    suite = path.stem
+    if result.get("schema_version") != 1 or result.get("suite") != suite or suite not in SUITES:
+        raise ValueError(f"{path}: invalid benchmark artifact version or suite")
+    comparison = result.get("comparison")
+    if (not isinstance(comparison, dict)
+            or not all(isinstance(comparison.get(key), str) and comparison[key]
+                       for key in ("compiler", "verilator"))
+            or not isinstance(comparison.get("configuration"), list)
+            or not comparison["configuration"]
+            or not isinstance(comparison.get("workload_inputs"), dict)
+            or not comparison["workload_inputs"]):
+        raise ValueError(f"{path}: missing comparison metadata")
+
+    rows = []
+    keys = set()
+    counter_fields = ("ref_cycles", "ref_instrs", "crypto_cycles", "crypto_instrs")
+    for raw in result["rows"]:
+        if set(raw) != {"name", "bytes", *counter_fields}:
+            raise ValueError(f"{path}: unexpected benchmark row fields")
+        name, nbytes = raw["name"], raw["bytes"]
+        if not isinstance(name, str) or type(nbytes) is not int or nbytes < 0:
+            raise ValueError(f"{path}: invalid workload identity")
+        key = name, nbytes
+        if key in keys:
+            raise ValueError(f"{path}: duplicate workload {key}")
+        keys.add(key)
+        counts = [raw[field] for field in counter_fields]
+        if any(type(count) is not int or count <= 0 for count in counts):
+            raise ValueError(f"{path}: invalid counters for {key}")
+        ref_cycles, ref_instrs, crypto_cycles, crypto_instrs = counts
+        rows.append({
+            **raw, "id": f"{name}@{nbytes}" if nbytes else name,
+            "ref_status": "PASS", "crypto_status": "PASS",
+            "ref_cpi": ref_cycles / ref_instrs, "crypto_cpi": crypto_cycles / crypto_instrs,
+            "ref_cpb": ref_cycles / nbytes if nbytes else None,
+            "crypto_cpb": crypto_cycles / nbytes if nbytes else None,
+            "speedup": ref_cycles / crypto_cycles,
+        })
+    expected = rc.benchmark_keys(suite, published=True)
+    if keys != expected:
+        raise ValueError(f"{path}: missing workloads {sorted(expected - keys)}, unexpected {sorted(keys - expected)}")
+
+    sizes = []
+    for size in result["sizes"]:
+        sections = {name: size[name] for name in ("text", "rodata", "data", "bss")}
+        if any(type(value) is not int or value < 0 for value in sections.values()):
+            raise ValueError(f"{path}: invalid ELF size for {size['label']}")
+        sizes.append({"label": size["label"], **sections, "total": sum(sections.values())})
+
+    fingerprint = hashlib.sha256(json.dumps(comparison, sort_keys=True).encode()).hexdigest()
+    return {
+        "id": suite, "label": SUITES[suite], "order": list(SUITES).index(suite),
+        "comparison_id": fingerprint, "comparison": comparison,
+        "simulator_sha256": result["simulator_sha256"],
+        "rows": rows, "sizes": sizes,
+    }
+
+
+def merge_history(existing: list, new_entry: dict, max_runs: int) -> list:
+    # Retries of an Actions run replace that run. Separate dispatches keep their own datasets.
+    run_url = new_entry["run_url"]
+    history = []
+    for entry in existing:
+        if run_url and entry.get("run_url") == run_url:
+            continue
+        # The site carries the current raw logs. Older logs belong to their Actions run.
+        suites = {suite_id: {key: value for key, value in suite.items() if key != "raw_log"}
+                  for suite_id, suite in entry["suites"].items()}
+        history.append({**entry, "suites": suites})
+    return [*history, new_entry][-max_runs:]
+
+
+def read_history(path: Path | None) -> list:
+    if path is None:
+        return []
+    loaded = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(loaded, dict):
+        if loaded.get("schema_version") not in (1, 2):
+            raise ValueError(f"{path}: unsupported history schema")
+        loaded = loaded["runs"]
+    if not isinstance(loaded, list):
+        raise ValueError(f"{path}: invalid benchmark history")
+    return loaded
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build GitHub Pages benchmark dashboard")
+    parser.add_argument("--results-dir", type=Path, required=True, help="Directory containing suite JSON artifacts")
+    parser.add_argument("--logs-dir", type=Path, help="Directory containing the matching suite logs")
+    parser.add_argument("--template-dir", type=Path, required=True)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--prev-history", type=Path)
+    parser.add_argument("--expected-matrix", help="Actions matrix JSON with the suites selected for this run")
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--commit-msg", default="")
+    parser.add_argument("--branch", default="main")
+    parser.add_argument("--timestamp", required=True)
+    parser.add_argument("--run-url", default="")
+    parser.add_argument("--max-runs", type=int, default=20)
+    args = parser.parse_args()
+    if args.max_runs < 1:
+        parser.error("--max-runs must be positive")
+
+    logs = args.logs_dir or args.results_dir
+    suites = {}
+    for path in sorted(args.results_dir.glob("*.json")):
+        suite = load_suite(path)
+        log = logs / f"{path.stem}.log"
+        if not log.is_file():
+            raise ValueError(f"Missing log for {path.stem}: {log}")
+        suite["raw_log"] = f"logs/{log.name}"
+        suites[path.stem] = suite
+
+    if not suites:
+        raise ValueError(f"No benchmark results found in {args.results_dir}")
+    if args.expected_matrix:
+        expected = {job["id"] for job in json.loads(args.expected_matrix)["include"]}
+        if set(suites) != expected:
+            raise ValueError(f"Expected suites {sorted(expected)}, got {sorted(suites)}")
+
+    workloads = [row for suite in suites.values() for row in suite["rows"]]
+    entry = {
+        "commit": args.commit, "short_sha": args.commit[:7],
+        "commit_msg": args.commit_msg.strip(), "branch": args.branch,
+        "timestamp": args.timestamp, "run_url": args.run_url, "suites": suites,
+        "summary": {
+            "suites": len(suites), "workloads": len(workloads), "passed": len(workloads),
+            "geomean_speedup": math.exp(sum(math.log(row["speedup"]) for row in workloads) / len(workloads)),
+            "max_speedup": max(row["speedup"] for row in workloads),
+        },
+    }
+    runs = merge_history(read_history(args.prev_history), entry, args.max_runs)
+
+    shutil.copytree(args.template_dir, args.out_dir, dirs_exist_ok=True)
+    data_dir = args.out_dir / "data"
+    data_dir.mkdir(exist_ok=True)
+    payload = {"schema_version": 2, "generated_at": args.timestamp, "runs": runs}
+    (data_dir / "history.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    logs_out = args.out_dir / "logs"
+    logs_out.mkdir(exist_ok=True)
+    for suite in suites:
+        name = f"{suite}.log"
+        shutil.copy2(logs / name, logs_out / name)
+
+    print(f"Built {args.out_dir}: {len(runs)} run(s), {len(suites)} suites, {len(workloads)} validated workloads")
+
+
+if __name__ == "__main__":
+    main()

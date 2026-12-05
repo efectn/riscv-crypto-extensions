@@ -1,0 +1,371 @@
+name: CI Benchmarks & Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Benchmark suite to run"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - algorithms
+          - bearssl
+          - mbedtls
+          - wolfssl
+          - wolfboot
+          - mcuboot
+      publish_pages:
+        description: "Publish updated benchmark dashboard to GitHub Pages"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: ci-benchmarks-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-simulator:
+    name: Build CV32E40X Simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Select benchmark matrix
+        id: plan
+        shell: bash
+        env:
+          SUITE: ${{ inputs.suite || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          all_jobs = [
+              {
+                  "id": "algorithms",
+                  "group": "algorithms",
+                  "submodules": "",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "",
+                  "cmd": "SKIP_SIM_BUILD=1 python3 tb/benchmarks/algorithms/run.py",
+              },
+              {
+                  "id": "bearssl-bench",
+                  "group": "bearssl",
+                  "submodules": "tb/benchmarks/bearssl/bearssl",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "",
+                  "cmd": "python3 tb/benchmarks/bearssl/run.py bench",
+              },
+              {
+                  "id": "bearssl-tls",
+                  "group": "bearssl",
+                  "submodules": "tb/benchmarks/bearssl/bearssl",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "",
+                  "cmd": "python3 tb/benchmarks/bearssl/run.py tls",
+              },
+              {
+                  "id": "mbedtls-bench",
+                  "group": "mbedtls",
+                  "submodules": "tb/benchmarks/mbedtls/mbedtls",
+                  "recursive": "true",
+                  "python_extras": "mbedtls",
+                  "cache_path": "build/benchmarks/mbedtls/gen",
+                  "cmd": "python3 tb/benchmarks/mbedtls/run.py bench",
+              },
+              {
+                  "id": "mbedtls-tls",
+                  "group": "mbedtls",
+                  "submodules": "tb/benchmarks/mbedtls/mbedtls",
+                  "recursive": "true",
+                  "python_extras": "mbedtls",
+                  "cache_path": "build/benchmarks/mbedtls/gen",
+                  "cmd": "python3 tb/benchmarks/mbedtls/run.py tls",
+              },
+              {
+                  "id": "wolfssl-bench",
+                  "group": "wolfssl",
+                  "submodules": "tb/benchmarks/wolfssl/wolfssl",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "build/benchmarks/wolfssl/bench_reference/obj\nbuild/benchmarks/wolfssl/bench_crypto/obj",
+                  "cmd": "python3 tb/benchmarks/wolfssl/run.py bench",
+              },
+              {
+                  "id": "wolfssl-tls",
+                  "group": "wolfssl",
+                  "submodules": "tb/benchmarks/wolfssl/wolfssl",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "build/benchmarks/wolfssl/tls_reference/obj\nbuild/benchmarks/wolfssl/tls_crypto/obj",
+                  "cmd": "python3 tb/benchmarks/wolfssl/run.py tls",
+              },
+              {
+                  "id": "wolfssl-dtls",
+                  "group": "wolfssl",
+                  "submodules": "tb/benchmarks/wolfssl/wolfssl",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "build/benchmarks/wolfssl/dtls_reference/obj\nbuild/benchmarks/wolfssl/dtls_crypto/obj",
+                  "cmd": "python3 tb/benchmarks/wolfssl/run.py dtls",
+              },
+              {
+                  "id": "wolfboot-bench",
+                  "group": "wolfboot",
+                  "submodules": "tb/benchmarks/wolfboot/wolfboot tb/benchmarks/wolfssl/wolfssl",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "build/benchmarks/wolfboot",
+                  "cmd": "python3 tb/benchmarks/wolfboot/run.py bench",
+              },
+              {
+                  "id": "mcuboot-bench",
+                  "group": "mcuboot",
+                  "submodules": "tb/benchmarks/mcuboot/mcuboot tb/benchmarks/mbedtls/mbedtls",
+                  "recursive": "true",
+                  "python_extras": "mcuboot",
+                  "cache_path": "build/benchmarks/mcuboot/gen\nbuild/benchmarks/mcuboot/tf_psa_gen",
+                  "cmd": "python3 tb/benchmarks/mcuboot/run.py bench",
+              },
+          ]
+
+          suite = os.environ.get("SUITE", "all")
+          selected = all_jobs if suite == "all" else [j for j in all_jobs if j["group"] == suite]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={json.dumps({'include': selected})}\n")
+          PY
+
+      - name: Read CV32E40X submodule revision
+        id: simulator-inputs
+        run: echo "core=$(git rev-parse HEAD:rtl/cv32e40x)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached CV32E40X simulator binary
+        id: cache-sim
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/cv32e40x/Vcv32e40x_top
+            build/cv32e40x/verilator-version.txt
+          key: sim-cv32e40x-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator-inputs.outputs.core }}-${{ hashFiles('rtl/**', 'sim_model/main.cpp', 'Makefile', '.github/actions/setup-rv32-env/**') }}
+
+      - name: Init CV32E40X submodule (on cache miss)
+        if: steps.cache-sim.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 rtl/cv32e40x
+
+      - name: Setup Verilator (on cache miss)
+        if: steps.cache-sim.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-rv32-env
+        with:
+          install-verilator: "true"
+          install-toolchain: "false"
+
+      - name: Build CV32E40X Verilator model (on cache miss)
+        if: steps.cache-sim.outputs.cache-hit != 'true'
+        run: |
+          make cv32e40x-build VERILATOR_JOBS="$(nproc)"
+          verilator --version > build/cv32e40x/verilator-version.txt
+
+      - name: Upload simulator binary for benchmark jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: cv32e40x-sim
+          path: |
+            build/cv32e40x/Vcv32e40x_top
+            build/cv32e40x/verilator-version.txt
+          retention-days: 1
+
+  benchmarks:
+    name: Benchmark (${{ matrix.id }})
+    needs: build-simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.build-simulator.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init required submodule(s) (shallow)
+        if: matrix.submodules != ''
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.recursive }}" = "true" ]; then
+            git submodule update --init --recursive --depth 1 ${{ matrix.submodules }}
+          else
+            git submodule update --init --depth 1 ${{ matrix.submodules }}
+          fi
+
+      - name: Download prebuilt simulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cv32e40x-sim
+          path: build/cv32e40x
+
+      - name: Make simulator executable
+        run: chmod +x build/cv32e40x/Vcv32e40x_top
+
+      - name: Setup RV32 toolchain & Python extras
+        uses: ./.github/actions/setup-rv32-env
+        with:
+          install-verilator: "false"
+          install-toolchain: "true"
+          python-extras: ${{ matrix.python_extras }}
+
+      - name: Restore benchmark build/fixture cache
+        if: matrix.cache_path != ''
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.cache_path }}
+          key: bench-cache-${{ matrix.id }}-${{ runner.os }}-${{ hashFiles('tb/benchmarks/common/**', 'tb/benchmarks/wolfssl/crypto/**', 'tb/benchmarks/mbedtls/crypto/**', 'tb/benchmarks/wolfboot/harness/gen_boot_images.py', 'tb/benchmarks/mcuboot/harness/gen_mcuboot_images.py') }}
+          restore-keys: |
+            bench-cache-${{ matrix.id }}-${{ runner.os }}-
+
+      - name: Run ${{ matrix.id }} benchmark
+        run: |
+          set -euo pipefail
+          mkdir -p build/ci-logs
+          export BENCHMARK_RESULTS="build/ci-logs/${{ matrix.id }}.json"
+          export BENCHMARK_VERILATOR_VERSION="$(cat build/cv32e40x/verilator-version.txt)"
+          ${{ matrix.cmd }} 2>&1 | tee "build/ci-logs/${{ matrix.id }}.log"
+          test -s "$BENCHMARK_RESULTS"
+
+      - name: Publish benchmark summary
+        if: always()
+        run: |
+          if [ -f "build/ci-logs/${{ matrix.id }}.log" ]; then
+            {
+              echo "### Benchmark: \`${{ matrix.id }}\`"
+              echo '```text'
+              cat "build/ci-logs/${{ matrix.id }}.log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload benchmark results and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-output-${{ matrix.id }}
+          path: |
+            build/ci-logs/${{ matrix.id }}.log
+            build/ci-logs/${{ matrix.id }}.json
+          retention-days: 30
+
+  publish-pages:
+    name: Build & Deploy GitHub Pages Dashboard
+    needs: [build-simulator, benchmarks]
+    if: inputs.publish_pages != false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: benchmark-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download all benchmark results and logs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: benchmark-output-*
+          path: build/benchmark-results
+          merge-multiple: true
+
+      - name: Restore fallback history cache
+        uses: actions/cache/restore@v4
+        with:
+          path: build/pages-history/history.json
+          key: pages-history-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            pages-history-
+
+      - name: Fetch existing live Pages history.json (if deployed)
+        shell: bash
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          mkdir -p build/pages-history
+          owner_lc="$(echo "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          url="https://${owner_lc}.github.io/${REPO_NAME}/data/history.json"
+          if curl -fsSL --max-time 30 "$url" -o build/pages-history/live_history.json; then
+            cp build/pages-history/live_history.json build/pages-history/history.json
+            echo "Loaded live history from $url"
+          elif [ -f build/pages-history/history.json ]; then
+            echo "Using cached history.json fallback"
+          else
+            echo "No prior history found; starting fresh"
+          fi
+
+      - name: Build static benchmark dashboard site
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          BRANCH_NAME: ${{ github.ref_name }}
+          RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          BENCHMARK_MATRIX: ${{ needs.build-simulator.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          commit_msg="$(git log -1 --pretty=%s)"
+          timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          prev_arg=()
+          if [ -f build/pages-history/history.json ]; then
+            prev_arg=(--prev-history build/pages-history/history.json)
+          fi
+          python3 scripts/ci/build_pages.py \
+            --results-dir build/benchmark-results \
+            --expected-matrix "$BENCHMARK_MATRIX" \
+            --template-dir docs/dashboard \
+            --out-dir build/pages-site \
+            "${prev_arg[@]}" \
+            --commit "$COMMIT_SHA" \
+            --commit-msg "$commit_msg" \
+            --branch "$BRANCH_NAME" \
+            --timestamp "$timestamp" \
+            --run-url "$RUN_URL"
+          cp build/pages-site/data/history.json build/pages-history/history.json
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/pages-site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Save published history fallback
+        uses: actions/cache/save@v4
+        with:
+          path: build/pages-history/history.json
+          key: pages-history-${{ github.run_id }}-${{ github.run_attempt }}

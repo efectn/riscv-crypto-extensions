@@ -1,0 +1,218 @@
+name: CI Tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cocotb:
+    name: Cocotb RTL & Runner Contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init CV32E40X submodule (shallow)
+        run: git submodule update --init --depth 1 rtl/cv32e40x
+
+      - name: Setup Verilator & Cocotb
+        uses: ./.github/actions/setup-rv32-env
+        with:
+          install-verilator: "true"
+          install-toolchain: "false"
+          python-extras: "cocotb"
+
+      - name: Run benchmark runner and dashboard contract checks
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/test_benchmarks.py
+          node --test scripts/ci/test_dashboard.js
+
+      - name: Run all Cocotb unit & coprocessor tests
+        run: |
+          set -euo pipefail
+          for test_name in bitmap_unit nist_hash_unit shangmi_hash_unit aes_crypto_unit \
+              shangmi_crypto_unit clmul_unit xperm_unit decoder datapath controller coprocessor
+          do
+            echo "::group::Cocotb $test_name"
+            make test TEST="$test_name"
+            echo "::endgroup::"
+          done
+
+  build-simulator:
+    name: Build CV32E40X Simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Read CV32E40X submodule revision
+        id: simulator-inputs
+        run: echo "core=$(git rev-parse HEAD:rtl/cv32e40x)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached CV32E40X simulator binary
+        id: cache-sim
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/cv32e40x/Vcv32e40x_top
+            build/cv32e40x/verilator-version.txt
+          key: sim-cv32e40x-${{ runner.os }}-${{ runner.arch }}-${{ steps.simulator-inputs.outputs.core }}-${{ hashFiles('rtl/**', 'sim_model/main.cpp', 'Makefile', '.github/actions/setup-rv32-env/**') }}
+
+      - name: Init CV32E40X submodule (on cache miss)
+        if: steps.cache-sim.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 rtl/cv32e40x
+
+      - name: Setup Verilator (on cache miss)
+        if: steps.cache-sim.outputs.cache-hit != 'true'
+        uses: ./.github/actions/setup-rv32-env
+        with:
+          install-verilator: "true"
+          install-toolchain: "false"
+
+      - name: Build CV32E40X Verilator model (on cache miss)
+        if: steps.cache-sim.outputs.cache-hit != 'true'
+        run: |
+          make cv32e40x-build VERILATOR_JOBS="$(nproc)"
+          verilator --version > build/cv32e40x/verilator-version.txt
+
+      - name: Upload simulator binary for downstream jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: cv32e40x-sim
+          path: |
+            build/cv32e40x/Vcv32e40x_top
+            build/cv32e40x/verilator-version.txt
+          retention-days: 1
+
+  firmware-smoke:
+    name: Firmware Smoke Tests
+    needs: build-simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download prebuilt simulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cv32e40x-sim
+          path: build/cv32e40x
+
+      - name: Make simulator executable
+        run: chmod +x build/cv32e40x/Vcv32e40x_top
+
+      - name: Setup RISC-V toolchain
+        uses: ./.github/actions/setup-rv32-env
+        with:
+          install-verilator: "false"
+          install-toolchain: "true"
+
+      - name: Build and run add.c & crypto_smoke.c
+        run: |
+          set -euo pipefail
+          make firmware APP=software/examples/add.c
+          ./build/cv32e40x/Vcv32e40x_top 0 build/firmware/add.vmem 65536 20000
+          make firmware APP=software/examples/crypto_smoke.c
+          ./build/cv32e40x/Vcv32e40x_top 0 build/firmware/crypto_smoke.vmem 65536 100000
+
+  app-tests:
+    name: App Tests (${{ matrix.suite }})
+    needs: build-simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: bearssl
+            submodules: "tb/benchmarks/bearssl/bearssl"
+            recursive: "false"
+            python_extras: ""
+            cache_path: "build/benchmarks/bearssl"
+            cmd: "python3 tb/benchmarks/bearssl/run.py test"
+          - suite: mbedtls
+            submodules: "tb/benchmarks/mbedtls/mbedtls"
+            recursive: "true"
+            python_extras: "mbedtls"
+            cache_path: "build/benchmarks/mbedtls/gen"
+            cmd: "python3 tb/benchmarks/mbedtls/run.py test"
+          - suite: wolfssl
+            submodules: "tb/benchmarks/wolfssl/wolfssl"
+            recursive: "false"
+            python_extras: ""
+            cache_path: "build/benchmarks/wolfssl/test/obj"
+            cmd: "python3 tb/benchmarks/wolfssl/run.py test"
+          - suite: wolfboot
+            submodules: "tb/benchmarks/wolfboot/wolfboot tb/benchmarks/wolfssl/wolfssl"
+            recursive: "false"
+            python_extras: ""
+            cache_path: "build/benchmarks/wolfboot"
+            cmd: "python3 tb/benchmarks/wolfboot/run.py test"
+          - suite: mcuboot
+            submodules: "tb/benchmarks/mcuboot/mcuboot tb/benchmarks/mbedtls/mbedtls"
+            recursive: "true"
+            python_extras: "mcuboot"
+            cache_path: |
+              build/benchmarks/mcuboot/gen
+              build/benchmarks/mcuboot/tf_psa_gen
+            cmd: "python3 tb/benchmarks/mcuboot/run.py test"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init required submodule(s) (shallow)
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.recursive }}" = "true" ]; then
+            git submodule update --init --recursive --depth 1 ${{ matrix.submodules }}
+          else
+            git submodule update --init --depth 1 ${{ matrix.submodules }}
+          fi
+
+      - name: Download prebuilt simulator
+        uses: actions/download-artifact@v4
+        with:
+          name: cv32e40x-sim
+          path: build/cv32e40x
+
+      - name: Make simulator executable
+        run: chmod +x build/cv32e40x/Vcv32e40x_top
+
+      - name: Setup RV32 toolchain & Python extras
+        uses: ./.github/actions/setup-rv32-env
+        with:
+          install-verilator: "false"
+          install-toolchain: "true"
+          python-extras: ${{ matrix.python_extras }}
+
+      - name: Restore suite build/fixture cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.cache_path }}
+          key: test-cache-${{ matrix.suite }}-${{ runner.os }}-${{ hashFiles('tb/benchmarks/common/**', 'tb/benchmarks/wolfssl/crypto/**', 'tb/benchmarks/mbedtls/crypto/**', 'tb/benchmarks/wolfboot/harness/gen_boot_images.py', 'tb/benchmarks/mcuboot/harness/gen_mcuboot_images.py') }}
+          restore-keys: |
+            test-cache-${{ matrix.suite }}-${{ runner.os }}-
+
+      - name: Run ${{ matrix.suite }} test suite
+        run: ${{ matrix.cmd }}

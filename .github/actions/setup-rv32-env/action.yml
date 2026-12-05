@@ -1,0 +1,133 @@
+name: Setup RV32 Crypto CI Environment
+description: Installs cached xPack RISC-V GCC toolchain, optional Verilator, and Python dependencies
+
+inputs:
+  install-verilator:
+    description: "Build and cache the pinned Verilator release"
+    required: false
+    default: "false"
+  install-toolchain:
+    description: "Install and cache xPack RISC-V bare-metal GCC toolchain"
+    required: false
+    default: "true"
+  python-extras:
+    description: "Space-separated extra Python packages to install (e.g. cocotb, mbedtls, mcuboot)"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Cache pip packages
+      if: inputs.python-extras != ''
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: pip-${{ runner.os }}-py312-${{ inputs.python-extras }}
+        restore-keys: |
+          pip-${{ runner.os }}-py312-
+
+    - name: Install Python dependencies
+      if: inputs.python-extras != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        pkgs=()
+        for extra in ${{ inputs.python-extras }}; do
+          case "$extra" in
+            cocotb)
+              pkgs+=("cocotb>=2.0,<3.0")
+              ;;
+            mbedtls)
+              pkgs+=("jinja2" "jsonschema")
+              ;;
+            mcuboot)
+              pkgs+=("jinja2" "jsonschema" "cryptography" "click" "intelhex" "pyyaml")
+              ;;
+            *)
+              echo "Unknown python-extras token: $extra" >&2
+              exit 1
+              ;;
+          esac
+        done
+        if [ "${#pkgs[@]}" -gt 0 ]; then
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "${pkgs[@]}"
+        fi
+
+    - name: Select pinned Verilator release
+      if: inputs.install-verilator == 'true'
+      id: verilator
+      shell: bash
+      run: |
+        set -euo pipefail
+        version="$(cat "$GITHUB_ACTION_PATH/verilator-version")"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "prefix=$RUNNER_TEMP/verilator-$version" >> "$GITHUB_OUTPUT"
+
+    - name: Cache pinned Verilator
+      if: inputs.install-verilator == 'true'
+      id: cache-verilator
+      uses: actions/cache@v4
+      with:
+        path: ${{ steps.verilator.outputs.prefix }}
+        key: verilator-${{ runner.os }}-${{ runner.arch }}-${{ steps.verilator.outputs.version }}-${{ hashFiles('.github/actions/setup-rv32-env/action.yml') }}
+
+    - name: Build pinned Verilator
+      if: inputs.install-verilator == 'true' && steps.cache-verilator.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.verilator.outputs.version }}
+        PREFIX: ${{ steps.verilator.outputs.prefix }}
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends autoconf bison flex help2man libfl-dev
+        src="$(mktemp -d "$RUNNER_TEMP/verilator-src.XXXXXX")"
+        git clone --quiet --depth 1 --branch "$VERSION" https://github.com/verilator/verilator.git "$src"
+        cd "$src"
+        autoconf
+        ./configure --prefix="$PREFIX"
+        make -j"$(nproc)"
+        make install
+
+    - name: Activate pinned Verilator
+      if: inputs.install-verilator == 'true'
+      shell: bash
+      env:
+        VERSION: ${{ steps.verilator.outputs.version }}
+        PREFIX: ${{ steps.verilator.outputs.prefix }}
+      run: |
+        set -euo pipefail
+        "$PREFIX/bin/verilator" --version | grep -F "Verilator ${VERSION#v} "
+        echo "$PREFIX/bin" >> "$GITHUB_PATH"
+
+    - name: Cache xPack RISC-V GCC toolchain
+      if: inputs.install-toolchain == 'true'
+      id: cache-xpack
+      uses: actions/cache@v4
+      with:
+        path: /tmp/xpack-riscv-none-elf-gcc-15.2.0-1
+        key: xpack-riscv-none-elf-gcc-15.2.0-1-${{ runner.os }}-x64
+
+    - name: Download xPack RISC-V GCC toolchain
+      if: inputs.install-toolchain == 'true' && steps.cache-xpack.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        url="https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v15.2.0-1/xpack-riscv-none-elf-gcc-15.2.0-1-linux-x64.tar.gz"
+        curl -fsSL "$url" | tar -xz -C /tmp
+
+    - name: Export RISC-V toolchain environment
+      if: inputs.install-toolchain == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "/tmp/xpack-riscv-none-elf-gcc-15.2.0-1/bin" >> "$GITHUB_PATH"
+        echo "CROSS_COMPILE=riscv-none-elf-" >> "$GITHUB_ENV"
+        /tmp/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-gcc --version
