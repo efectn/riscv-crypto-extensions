@@ -9,6 +9,74 @@
 
 #include <string.h>
 
+/*
+ * mbedtls_gcm_context reserves uint64_t H[16][2] (256 bytes) for a software
+ * GHASH table. We store the 16-byte hash subkey H at offset 0 and use the
+ * remaining spare bytes for streaming partial-block state without modifying
+ * upstream headers.
+ */
+typedef struct {
+    uint8_t ectr[16];      /* cached keystream block for partial payload updates */
+    uint8_t ghash_buf[16]; /* partial 16-byte block pending for GHASH */
+    uint8_t ectr_used;     /* 0..16 bytes consumed from ectr (16 = empty) */
+    uint8_t ghash_used;    /* 0..15 bytes currently buffered in ghash_buf */
+    uint8_t in_payload;    /* 0 while accepting AAD, 1 once payload has started */
+} gcm_rv32_state_t;
+
+_Static_assert(sizeof(gcm_rv32_state_t) <= sizeof(((mbedtls_gcm_context *)0)->H) - 16u,
+               "gcm_rv32_state_t exceeds spare H table space");
+
+static inline gcm_rv32_state_t *gcm_rv32_state(mbedtls_gcm_context *ctx)
+{
+    return (gcm_rv32_state_t *)((uint8_t *)ctx->H + 16u);
+}
+
+static void gcm_ghash_feed(mbedtls_gcm_context *ctx,
+                           const uint8_t *data, size_t len)
+{
+    if (len == 0u) {
+        return;
+    }
+
+    gcm_rv32_state_t *st = gcm_rv32_state(ctx);
+    const uint8_t *h = (const uint8_t *)ctx->H;
+
+    if (st->ghash_used > 0u) {
+        size_t need = 16u - st->ghash_used;
+        size_t take = len < need ? len : need;
+        memcpy(st->ghash_buf + st->ghash_used, data, take);
+        st->ghash_used += (uint8_t)take;
+        data += take;
+        len -= take;
+        if (st->ghash_used == 16u) {
+            rv32_ghash_update(ctx->buf, h, st->ghash_buf, 16u);
+            st->ghash_used = 0u;
+        }
+    }
+
+    if (len >= 16u) {
+        size_t full = len & ~(size_t)15u;
+        rv32_ghash_update(ctx->buf, h, data, full);
+        data += full;
+        len -= full;
+    }
+
+    if (len > 0u) {
+        memcpy(st->ghash_buf, data, len);
+        st->ghash_used = (uint8_t)len;
+    }
+}
+
+static void gcm_ghash_pad_flush(mbedtls_gcm_context *ctx)
+{
+    gcm_rv32_state_t *st = gcm_rv32_state(ctx);
+    if (st->ghash_used > 0u) {
+        memset(st->ghash_buf + st->ghash_used, 0, 16u - st->ghash_used);
+        rv32_ghash_update(ctx->buf, (const uint8_t *)ctx->H, st->ghash_buf, 16u);
+        st->ghash_used = 0u;
+    }
+}
+
 static void gcm_inc32(uint8_t y[16])
 {
     for (int i = 15; i >= 12; i--) {
@@ -67,8 +135,11 @@ int mbedtls_gcm_starts(mbedtls_gcm_context *ctx,
     }
 
     const uint8_t *h = (const uint8_t *)ctx->H;
+    gcm_rv32_state_t *st = gcm_rv32_state(ctx);
     memset(ctx->y, 0, 16);
     memset(ctx->buf, 0, 16);
+    memset(st, 0, sizeof(*st));
+    st->ectr_used = 16u;
     ctx->mode = (unsigned char)mode;
     ctx->len = 0;
     ctx->add_len = 0;
@@ -90,10 +161,15 @@ int mbedtls_gcm_update_ad(mbedtls_gcm_context *ctx,
                           const unsigned char *add,
                           size_t add_len)
 {
-    if (add_len > 0) {
-        ctx->add_len += add_len;
-        rv32_ghash_update(ctx->buf, (const uint8_t *)ctx->H, add, add_len);
+    if (add_len == 0u) {
+        return 0;
     }
+    gcm_rv32_state_t *st = gcm_rv32_state(ctx);
+    if (st->in_payload) {
+        return MBEDTLS_ERR_GCM_BAD_INPUT;
+    }
+    ctx->add_len += add_len;
+    gcm_ghash_feed(ctx, add, add_len);
     return 0;
 }
 
@@ -106,47 +182,57 @@ int mbedtls_gcm_update(mbedtls_gcm_context *ctx,
         return MBEDTLS_ERR_GCM_BUFFER_TOO_SMALL;
     }
     *output_length = input_length;
-    if (input_length == 0) {
+    if (input_length == 0u) {
         return 0;
     }
 
-    const uint8_t *h = (const uint8_t *)ctx->H;
+    gcm_rv32_state_t *st = gcm_rv32_state(ctx);
+    if (!st->in_payload) {
+        gcm_ghash_pad_flush(ctx);
+        st->in_payload = 1u;
+    }
     ctx->len += input_length;
 
     if (ctx->mode == MBEDTLS_GCM_DECRYPT) {
-        rv32_ghash_update(ctx->buf, h, input, input_length);
+        gcm_ghash_feed(ctx, input, input_length);
     }
 
     const uint8_t *in = input;
     uint8_t *out = output;
     size_t rem = input_length;
-    uint8_t ectr[16];
 
-    while (rem >= 16) {
+    while (rem > 0u && st->ectr_used < 16u) {
+        *out++ = *in++ ^ st->ectr[st->ectr_used++];
+        rem--;
+    }
+
+    uint8_t ectr[16];
+    while (rem >= 16u) {
         gcm_inc32(ctx->y);
         int ret = gcm_encrypt_block(ctx, ctx->y, ectr);
         if (ret != 0) {
             return ret;
         }
         rv32_xor_block16(out, in, ectr);
-        in += 16;
-        out += 16;
-        rem -= 16;
+        in += 16u;
+        out += 16u;
+        rem -= 16u;
     }
 
-    if (rem > 0) {
+    if (rem > 0u) {
         gcm_inc32(ctx->y);
-        int ret = gcm_encrypt_block(ctx, ctx->y, ectr);
+        int ret = gcm_encrypt_block(ctx, ctx->y, st->ectr);
         if (ret != 0) {
             return ret;
         }
         for (size_t i = 0; i < rem; i++) {
-            out[i] = in[i] ^ ectr[i];
+            out[i] = in[i] ^ st->ectr[i];
         }
+        st->ectr_used = (uint8_t)rem;
     }
 
     if (ctx->mode == MBEDTLS_GCM_ENCRYPT) {
-        rv32_ghash_update(ctx->buf, h, output, input_length);
+        gcm_ghash_feed(ctx, output, input_length);
     }
 
     return 0;
@@ -164,6 +250,8 @@ int mbedtls_gcm_finish(mbedtls_gcm_context *ctx,
     if (tag_len > 16 || tag_len < 4) {
         return MBEDTLS_ERR_GCM_BAD_INPUT;
     }
+
+    gcm_ghash_pad_flush(ctx);
 
     uint8_t len_block[16];
     rv32_store64_be(len_block + 0, ctx->add_len * 8);

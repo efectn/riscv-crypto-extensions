@@ -64,15 +64,63 @@ static void inc_be128(uint8_t ctr[16])
 
 static void sm4_ensure_rk(wc_Sm4 *sm4, int dec)
 {
-    uintptr_t tag = dec ? 2u : 1u;
-    if ((uintptr_t)sm4->devCtx != tag) {
+    enum wc_Sm4KeySchedule schedule = dec ? SM4_RK_RV32_DECRYPT : SM4_RK_RV32_ENCRYPT;
+    if (sm4->rk_schedule != schedule) {
         if (dec) {
             rv32_sm4_keysched_dec((uint32_t *)sm4->rk, sm4->key);
         } else {
             rv32_sm4_keysched_enc((uint32_t *)sm4->rk, sm4->key);
         }
-        sm4->devCtx = (void *)tag;
+        sm4->rk_schedule = schedule;
     }
+}
+
+static int poly1305_aead_tag(const byte *poly_key,
+                             const byte *aad, word32 aadSz,
+                             const byte *ct, word32 ctSz,
+                             byte tag_out[16])
+{
+    static const uint8_t pad[16] = { 0 };
+    uint8_t len_blk[16];
+    Poly1305 poly;
+
+    int ret = wc_Poly1305SetKey(&poly, poly_key, 32u);
+    if (ret != 0) {
+        return ret;
+    }
+    if (aadSz > 0u) {
+        ret = wc_Poly1305Update(&poly, aad, aadSz);
+        if (ret != 0) {
+            return ret;
+        }
+        if ((aadSz & 15u) != 0u) {
+            ret = wc_Poly1305Update(&poly, pad, 16u - (aadSz & 15u));
+            if (ret != 0) {
+                return ret;
+            }
+        }
+    }
+    if (ctSz > 0u) {
+        ret = wc_Poly1305Update(&poly, ct, ctSz);
+        if (ret != 0) {
+            return ret;
+        }
+        if ((ctSz & 15u) != 0u) {
+            ret = wc_Poly1305Update(&poly, pad, 16u - (ctSz & 15u));
+            if (ret != 0) {
+                return ret;
+            }
+        }
+    }
+    rv32_store32_le(len_blk + 0,  aadSz);
+    rv32_store32_le(len_blk + 4,  0u);
+    rv32_store32_le(len_blk + 8,  ctSz);
+    rv32_store32_le(len_blk + 12, 0u);
+    ret = wc_Poly1305Update(&poly, len_blk, 16u);
+    if (ret != 0) {
+        return ret;
+    }
+    return wc_Poly1305Final(&poly, tag_out);
 }
 
 static int handle_chacha20_poly1305(int enc, wc_CryptoInfo *info)
@@ -86,75 +134,37 @@ static int handle_chacha20_poly1305(int enc, wc_CryptoInfo *info)
     byte       *out   = enc ? info->cipher.chacha20_poly1305_enc.out     : info->cipher.chacha20_poly1305_dec.out;
 
     uint8_t poly_key[32] = { 0 };
-    uint8_t pad[16] = { 0 };
-    uint8_t len_blk[16];
     uint8_t tag[16];
-    Poly1305 poly;
 
     rv32_chacha20_crypt(key, iv, 0u, poly_key, poly_key, 32u);
-    int ret = wc_Poly1305SetKey(&poly, poly_key, 32u);
-    if (ret != 0) {
-        return ret;
-    }
 
     if (enc) {
         if (inSz > 0u) {
             rv32_chacha20_crypt(key, iv, 1u, in, out, inSz);
         }
-        if (aadSz > 0u) {
-            wc_Poly1305Update(&poly, aad, aadSz);
-            if ((aadSz & 15u) != 0u) {
-                wc_Poly1305Update(&poly, pad, 16u - (aadSz & 15u));
-            }
-        }
-        if (inSz > 0u) {
-            wc_Poly1305Update(&poly, out, inSz);
-            if ((inSz & 15u) != 0u) {
-                wc_Poly1305Update(&poly, pad, 16u - (inSz & 15u));
-            }
-        }
-        rv32_store32_le(len_blk + 0,  aadSz);
-        rv32_store32_le(len_blk + 4,  0u);
-        rv32_store32_le(len_blk + 8,  inSz);
-        rv32_store32_le(len_blk + 12, 0u);
-        wc_Poly1305Update(&poly, len_blk, 16u);
-        wc_Poly1305Final(&poly, info->cipher.chacha20_poly1305_enc.outAuthTag);
-        return 0;
-    } else {
-        if (aadSz > 0u) {
-            wc_Poly1305Update(&poly, aad, aadSz);
-            if ((aadSz & 15u) != 0u) {
-                wc_Poly1305Update(&poly, pad, 16u - (aadSz & 15u));
-            }
-        }
-        if (inSz > 0u) {
-            wc_Poly1305Update(&poly, in, inSz);
-            if ((inSz & 15u) != 0u) {
-                wc_Poly1305Update(&poly, pad, 16u - (inSz & 15u));
-            }
-        }
-        rv32_store32_le(len_blk + 0,  aadSz);
-        rv32_store32_le(len_blk + 4,  0u);
-        rv32_store32_le(len_blk + 8,  inSz);
-        rv32_store32_le(len_blk + 12, 0u);
-        wc_Poly1305Update(&poly, len_blk, 16u);
-        wc_Poly1305Final(&poly, tag);
-
-        uint8_t diff = 0;
-        for (int i = 0; i < 16; i++) {
-            diff |= (uint8_t)(tag[i] ^ info->cipher.chacha20_poly1305_dec.inAuthTag[i]);
-        }
-        if (diff != 0u) {
-            if (inSz > 0u) {
-                XMEMSET(out, 0, inSz);
-            }
-            return MAC_CMP_FAILED_E;
-        }
-        if (inSz > 0u) {
-            rv32_chacha20_crypt(key, iv, 1u, in, out, inSz);
-        }
-        return 0;
+        return poly1305_aead_tag(poly_key, aad, aadSz, out, inSz,
+                                 info->cipher.chacha20_poly1305_enc.outAuthTag);
     }
+
+    int ret = poly1305_aead_tag(poly_key, aad, aadSz, in, inSz, tag);
+    if (ret != 0) {
+        return ret;
+    }
+
+    uint8_t diff = 0;
+    for (int i = 0; i < 16; i++) {
+        diff |= (uint8_t)(tag[i] ^ info->cipher.chacha20_poly1305_dec.inAuthTag[i]);
+    }
+    if (diff != 0u) {
+        if (inSz > 0u) {
+            XMEMSET(out, 0, inSz);
+        }
+        return MAC_CMP_FAILED_E;
+    }
+    if (inSz > 0u) {
+        rv32_chacha20_crypt(key, iv, 1u, in, out, inSz);
+    }
+    return 0;
 }
 
 static int handle_sha256(wc_Sha256 *sha, int is224,

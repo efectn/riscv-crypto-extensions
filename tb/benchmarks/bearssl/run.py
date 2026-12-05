@@ -1,33 +1,29 @@
 #!/usr/bin/env python3
 
 import argparse
-import os
-import subprocess
-import sys
-import threading
-import time
 from pathlib import Path
+import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.insert(0, str(ROOT / "tb/benchmarks/common"))
+
+import runner_common as rc  # noqa: E402
+
 BEARSSL = HERE / "bearssl"
 CRYPTO_DIR = HERE / "crypto"
 SHARED_CRYPTO_DIR = ROOT / "tb/benchmarks/common/rv32_zkn"
+SHARED_COMMON_DIR = ROOT / "tb/benchmarks/common"
 HARNESS_DIR = HERE / "harness"
-COMMON_DIR = ROOT / "tb/benchmarks/algorithms/common"
+COMMON_DIR = rc.ALGO_COMMON_DIR
 BUILD = ROOT / "build/benchmarks/bearssl"
-SIM = ROOT / "build/cv32e40x/Vcv32e40x_top"
 
-CROSS = os.getenv("CROSS_COMPILE", "riscv64-elf-")
 REF_ARCH = "rv32im_zicsr"
 CRYPTO_ARCH = "rv32im_zicsr_zbkb_zbkc_zbkx_zknd_zkne_zknh"
 MEM_SIZE = 262144
 TLS_MEM_SIZE = 524288
 MAX_CYCLES = 100_000_000
 TLS_MAX_CYCLES = 500_000_000
-
-RESULT_FORMAT = "{:<6} {:>8} {:>8} {:>5} {:>8} {:>8}"
-COLUMNS = RESULT_FORMAT.format("Result", "Cycles", "Instr.", "CPI", "Cyc/B", "B/cyc")
 
 BEARSSL_COMMON_SRCS = [
     "src/codec/dec16le.c",
@@ -66,90 +62,56 @@ BEARSSL_SW_SRCS = [
 
 RV32ZKN_SRCS = sorted(SHARED_CRYPTO_DIR.glob("*.c")) + sorted(CRYPTO_DIR.glob("*.c"))
 
+EXPECTED_TESTS = (
+    "aes128-cbc-kat",
+    "aes192-cbc-kat",
+    "aes256-cbc-kat",
+    "aes128-ctr-kat",
+    "aes-cross-sw",
+    "ghash-cross-sw",
+    "aes128-gcm-kat",
+    "sha256-kat-cross",
+    "sha512-kat-cross",
+    "hmac-sha2-kat",
+    "chacha20-poly1305",
+)
 
-def run(command, check=True):
-    result = subprocess.run(
-        list(map(str, command)), cwd=ROOT, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
-    )
-    if check and result.returncode:
-        raise RuntimeError(result.stdout)
-    return result
+EXPECTED_CRYPTO_INSNS = ("aes32esmi", "aes32dsmi", "sha256sum0", "sha512sum0r", "clmul")
+EXPECTED_TLS_INSNS = ("aes32esmi", "sha256sum0", "clmul")
 
 
 def ensure_prerequisites():
-    if not (BEARSSL / "inc/bearssl.h").is_file():
-        raise RuntimeError(
-            "BearSSL submodule missing; run: git submodule update --init --recursive"
-        )
-    if not SIM.is_file():
-        raise RuntimeError(
-            f"Simulator missing ({SIM}); run: make cv32e40x-build"
-        )
+    rc.ensure_file(
+        BEARSSL / "inc/bearssl.h",
+        "BearSSL submodule missing; run: git submodule update --init --recursive",
+    )
+    rc.ensure_sim()
 
 
 def compile_elf(name, arch, sources, defines=(), extra_includes=(), mem_size=MEM_SIZE):
     dest = BUILD / name
     dest.mkdir(parents=True, exist_ok=True)
     elf, vmem = dest / "main.elf", dest / "main.vmem"
+    cross = rc.cross_prefix()
     cmd = [
-        CROSS + "gcc", f"-march={arch}", "-mabi=ilp32", "-mstrict-align", "-O2",
+        cross + "gcc", f"-march={arch}", "-mabi=ilp32", "-mstrict-align", "-O2",
         "-ffreestanding", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
         "-ffunction-sections", "-fdata-sections",
         "-DBR_LE_UNALIGNED=0", "-DBR_BE_UNALIGNED=0", "-DBR_64=0", "-DBR_LOMUL=0",
         *defines,
         f"-I{BEARSSL / 'inc'}", f"-I{BEARSSL / 'src'}",
-        f"-I{CRYPTO_DIR}", f"-I{SHARED_CRYPTO_DIR}", f"-I{HARNESS_DIR}", f"-I{COMMON_DIR}",
+        f"-I{CRYPTO_DIR}", f"-I{SHARED_CRYPTO_DIR}", f"-I{SHARED_COMMON_DIR}",
+        f"-I{HARNESS_DIR}", f"-I{COMMON_DIR}",
         *(f"-I{inc}" for inc in extra_includes),
         "-nostdlib", "-nostartfiles", "-static", "-Wl,--gc-sections",
         f"-Wl,--defsym=__memory_size={mem_size}",
-        "-T", ROOT / "sim_model/linker.ld",
-        ROOT / "sim_model/crt0.S",
+        "-T", rc.LINKER_LD,
+        rc.CRT0_SRC,
         *sources, "-lc", "-lgcc", "-o", elf,
     ]
-    run(cmd)
-    run([CROSS + "objcopy", "-O", "verilog", "--verilog-data-width=4", elf, vmem])
+    rc.run_cmd(cmd)
+    rc.run_cmd([cross + "objcopy", "-O", "verilog", "--verilog-data-width=4", elf, vmem])
     return elf, vmem
-
-
-def simulate(vmem, label, prefix, on_line, mem_size=MEM_SIZE, max_cycles=MAX_CYCLES):
-    output = []
-    errors = []
-    started = time.monotonic()
-    completed = 0
-    print(f"Running {label}...", file=sys.stderr, flush=True)
-
-    def read_output(process):
-        nonlocal completed
-        try:
-            for line in process.stdout:
-                output.append(line)
-                if line.startswith(prefix):
-                    completed += 1
-                    on_line(line)
-        except Exception as error:
-            errors.append(error)
-            process.kill()
-
-    command = [SIM, "0", vmem, str(mem_size), str(max_cycles)]
-    with subprocess.Popen(list(map(str, command)), cwd=ROOT, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-        reader = threading.Thread(target=read_output, args=(process,))
-        reader.start()
-        try:
-            process.wait(timeout=600)
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            reader.join()
-
-    if errors:
-        raise errors[0]
-
-    elapsed = time.monotonic() - started
-    print(f"{label}: {completed} items in {elapsed:.1f}s", file=sys.stderr, flush=True)
-    return subprocess.CompletedProcess(command, process.returncode, "".join(output))
 
 
 def cmd_test():
@@ -159,31 +121,19 @@ def cmd_test():
         + [HARNESS_DIR / "test_bearssl.c"]
     )
     elf, vmem = compile_elf("test", CRYPTO_ARCH, sources)
-
-    failed = False
+    rc.verify_elf_instructions(elf, is_crypto=True, expected_insns=EXPECTED_CRYPTO_INSNS)
 
     def on_line(line):
-        nonlocal failed
-        _, name, status = line.split()
-        print(f"  {name:<22} {status}", flush=True)
-        if status != "PASS":
-            failed = True
+        parts = line.split()
+        if len(parts) == 3:
+            print(f"  {parts[1]:<22} {parts[2]}", flush=True)
 
-    result = simulate(vmem, "bearssl/test", "TEST ", on_line)
-    if failed or result.returncode != 0:
-        raise RuntimeError(f"BearSSL tests failed (rc={result.returncode})\n{result.stdout}")
+    result, _ = rc.run_sim(vmem, MEM_SIZE, MAX_CYCLES, label="bearssl/test", prefix="TEST ", on_line=on_line)
+    rc.parse_test_lines(result.stdout, "bearssl/test", expected_names=EXPECTED_TESTS)
     return 0
 
 
-def format_result(row, size):
-    cycles, instructions, status = row
-    cpi = f"{cycles / instructions:.2f}" if instructions else "-"
-    cpb = f"{cycles / size:.2f}" if size and cycles else "-"
-    bpc = f"{size / cycles:.5f}" if size and cycles else "-"
-    return RESULT_FORMAT.format(status, cycles, instructions, cpi, cpb, bpc)
-
-
-def run_bench_variant(variant, on_result=None):
+def run_bench_variant(variant):
     is_crypto = variant == "crypto"
     arch = CRYPTO_ARCH if is_crypto else REF_ARCH
     sources = [BEARSSL / s for s in BEARSSL_COMMON_SRCS]
@@ -197,28 +147,20 @@ def run_bench_variant(variant, on_result=None):
         f"bench_{variant}", arch, sources,
         defines=(f"-DBEARSSL_BENCH_CRYPTO={int(is_crypto)}",),
     )
+    rc.verify_elf_instructions(
+        elf, is_crypto=is_crypto,
+        expected_insns=EXPECTED_CRYPTO_INSNS if is_crypto else (),
+    )
 
-    rows = {}
-
-    def receive(line):
-        _, test, size, cycles, instructions, status = line.split()
-        size, cycles, instructions = (int(x, 16) for x in (size, cycles, instructions))
-        if not cycles or not instructions:
-            status = "FAIL"
-        if (test, size) in rows:
-            raise RuntimeError(f"bearssl/{variant}: duplicate test {test}/{size}")
-        rows[test, size] = (cycles, instructions, status)
-        if on_result:
-            on_result(test, size, rows[test, size])
-
-    result = simulate(vmem, f"bearssl/{variant}", "BENCH ", receive)
-    failed = any(row[2] != "PASS" for row in rows.values())
-    if not rows or result.returncode != int(failed):
-        raise RuntimeError(f"bearssl/{variant}: incomplete run\n{result.stdout}")
-    return elf, rows
+    result, elapsed = rc.run_sim(
+        vmem, MEM_SIZE, MAX_CYCLES,
+        label=f"bearssl/{variant}", prefix="BENCH ",
+    )
+    rows = rc.parse_bench_lines(result.stdout, f"bearssl/{variant}", expected_keys=rc.benchmark_keys("bearssl-bench"))
+    return elf, rows, elapsed
 
 
-def run_tls_variant(variant, on_result=None):
+def run_tls_variant(variant):
     is_crypto = variant == "crypto"
     arch = CRYPTO_ARCH if is_crypto else REF_ARCH
     tls_srcs = (
@@ -265,66 +207,35 @@ def run_tls_variant(variant, on_result=None):
         extra_includes=(BEARSSL / "samples",),
         mem_size=TLS_MEM_SIZE,
     )
-
-    rows = {}
-
-    def receive(line):
-        _, test, size, cycles, instructions, status = line.split()
-        size, cycles, instructions = (int(x, 16) for x in (size, cycles, instructions))
-        if not cycles or not instructions:
-            status = "FAIL"
-        if (test, size) in rows:
-            raise RuntimeError(f"bearssl/tls-{variant}: duplicate test {test}/{size}")
-        rows[test, size] = (cycles, instructions, status)
-        if on_result:
-            on_result(test, size, rows[test, size])
-
-    result = simulate(
-        vmem, f"bearssl/tls-{variant}", "BENCH ", receive,
-        mem_size=TLS_MEM_SIZE, max_cycles=TLS_MAX_CYCLES,
+    rc.verify_elf_instructions(
+        elf, is_crypto=is_crypto,
+        expected_insns=EXPECTED_TLS_INSNS if is_crypto else (),
     )
-    failed = any(row[2] != "PASS" for row in rows.values())
-    if not rows or result.returncode != int(failed):
-        raise RuntimeError(f"bearssl/tls-{variant}: incomplete run\n{result.stdout}")
-    return elf, rows
+
+    result, elapsed = rc.run_sim(
+        vmem, TLS_MEM_SIZE, TLS_MAX_CYCLES,
+        label=f"bearssl/tls-{variant}", prefix="BENCH ",
+    )
+    rows = rc.parse_bench_lines(result.stdout, f"bearssl/tls-{variant}", expected_keys=rc.benchmark_keys("bearssl-tls"))
+    return elf, rows, elapsed
 
 
-def print_bench_table(run_variant_fn):
-    crypto_elf, crypto_rows = run_variant_fn("crypto")
-
-    prefix = f"{'Test':<18} {'Bytes':>5}"
-    print(f"{'':{len(prefix)}} | {'Reference':^{len(COLUMNS)}} | {'Crypto':^{len(COLUMNS)}} |")
-    print(f"{prefix} | {COLUMNS} | {COLUMNS} | Speedup", flush=True)
-
-    failed = False
-
-    def show_result(test, size, ref):
-        nonlocal failed
-        opt = crypto_rows[test, size]
-        ok = ref[2] == opt[2] == "PASS"
-        failed |= not ok
-        speedup = f"{ref[0] / opt[0]:.2f}x" if ok and test != "overhead" else "-"
-        print(
-            f"{test:<18} {size:>5} | {format_result(ref, size)} | "
-            f"{format_result(opt, size)} | {speedup:>7}",
-            flush=True,
-        )
-
-    ref_elf, ref_rows = run_variant_fn("reference", show_result)
-    if ref_rows.keys() != crypto_rows.keys():
-        raise RuntimeError("bearssl: reference/crypto test mismatch")
-
+def run_comparison(title, mode):
+    run_variant_fn = run_tls_variant if mode == "tls" else run_bench_variant
+    ref_elf, ref_rows, t_ref = run_variant_fn("reference")
+    cry_elf, cry_rows, t_cry = run_variant_fn("crypto")
+    rc.print_comparison_table(f"{title} (ref {t_ref:.1f}s, crypto {t_cry:.1f}s)", ref_rows, cry_rows, name_width=18, bpc_digits=5)
     print("\nBinary sizes (bytes):", flush=True)
-    print(run([CROSS + "size", ref_elf, crypto_elf]).stdout.strip(), flush=True)
-    return int(failed)
-
-
-def cmd_bench():
-    return print_bench_table(run_bench_variant)
-
-
-def cmd_tls():
-    return print_bench_table(run_tls_variant)
+    print(rc.run_cmd([rc.cross_prefix() + "size", ref_elf, cry_elf]).stdout.strip(), flush=True)
+    is_tls = mode == "tls"
+    harness = HARNESS_DIR / ("bench_tls.c" if is_tls else "bench_bearssl.c")
+    rc.export_benchmark(
+        f"bearssl-{mode}", ref_rows, cry_rows, elfs=(ref_elf, cry_elf),
+        input_files=(harness, HARNESS_DIR / "tls_rsa1024.h") if is_tls else (harness,),
+        configuration=[REF_ARCH, CRYPTO_ARCH, TLS_MEM_SIZE if is_tls else MEM_SIZE,
+                       TLS_MAX_CYCLES if is_tls else MAX_CYCLES],
+    )
+    return 0
 
 
 def main():
@@ -336,8 +247,8 @@ def main():
     if args.mode == "test":
         return cmd_test()
     if args.mode == "tls":
-        return cmd_tls()
-    return cmd_bench()
+        return run_comparison("BearSSL TLS 1.2 Loopback (RV32 Zkn)", "tls")
+    return run_comparison("BearSSL Primitives (RV32 Zkn)", "bench")
 
 
 if __name__ == "__main__":

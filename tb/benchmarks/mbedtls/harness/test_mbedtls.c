@@ -2,8 +2,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #include "kat_vectors.h"
 #include "mbedtls_baremetal.h"
+#include "mbedtls/private/chacha20.h"
 
 static void puts_uart(const char *s)
 {
@@ -168,6 +170,136 @@ static int test_aes_gcm_kat(void)
     return report_test("aes128-gcm-kat", ok);
 }
 
+static int test_aes_gcm_multipart(void)
+{
+    uint8_t ct[60], dec[60], tag[16];
+    size_t off = 0, olen = 0, flen = 0, tlen = 0;
+    int ok = 1;
+
+    psa_key_id_t kid = import_key(PSA_KEY_TYPE_AES, PSA_ALG_GCM,
+                                  PSA_KEY_USAGE_ENCRYPT | PSA_KEY_USAGE_DECRYPT,
+                                  KAT_GCM128_KEY, 16);
+    if (kid == 0) {
+        return report_test("aes128-gcm-multipart", 0);
+    }
+
+    /* Multipart encrypt: unaligned AAD (5+7+8=20) and payload (1+17+15+27=60) */
+    psa_aead_operation_t op = PSA_AEAD_OPERATION_INIT;
+    static const size_t aad_enc_splits[] = { 5, 7, 8 };
+    static const size_t pt_enc_splits[]  = { 1, 17, 15, 27 };
+    if (psa_aead_encrypt_setup(&op, kid, PSA_ALG_GCM) != PSA_SUCCESS ||
+        psa_aead_set_nonce(&op, KAT_GCM128_IV, 12) != PSA_SUCCESS) {
+        ok = 0;
+    }
+    size_t aoff = 0;
+    for (size_t i = 0; ok && i < sizeof(aad_enc_splits) / sizeof(aad_enc_splits[0]); i++) {
+        if (psa_aead_update_ad(&op, KAT_GCM128_AAD + aoff, aad_enc_splits[i]) != PSA_SUCCESS) {
+            ok = 0;
+        }
+        aoff += aad_enc_splits[i];
+    }
+    for (size_t i = 0; ok && i < sizeof(pt_enc_splits) / sizeof(pt_enc_splits[0]); i++) {
+        if (psa_aead_update(&op, KAT_GCM128_PT + off, pt_enc_splits[i],
+                            ct + off, sizeof(ct) - off, &olen) != PSA_SUCCESS) {
+            ok = 0;
+        }
+        off += olen;
+    }
+    if (ok) {
+        if (psa_aead_finish(&op, ct + off, sizeof(ct) - off, &flen,
+                            tag, sizeof(tag), &tlen) != PSA_SUCCESS ||
+            off + flen != 60 || tlen != 16 ||
+            memcmp(ct, KAT_GCM128_CT, 60) != 0 ||
+            memcmp(tag, KAT_GCM128_TAG, 16) != 0) {
+            ok = 0;
+        }
+    }
+    psa_aead_abort(&op);
+
+    /* Multipart decrypt: different unaligned AAD (3+17) and payload (13+19+28) */
+    op = psa_aead_operation_init();
+    off = 0;
+    if (ok) {
+        if (psa_aead_decrypt_setup(&op, kid, PSA_ALG_GCM) != PSA_SUCCESS ||
+            psa_aead_set_nonce(&op, KAT_GCM128_IV, 12) != PSA_SUCCESS ||
+            psa_aead_update_ad(&op, KAT_GCM128_AAD, 3) != PSA_SUCCESS ||
+            psa_aead_update_ad(&op, KAT_GCM128_AAD + 3, 17) != PSA_SUCCESS) {
+            ok = 0;
+        }
+    }
+    static const size_t ct_dec_splits[] = { 13, 19, 28 };
+    for (size_t i = 0; ok && i < sizeof(ct_dec_splits) / sizeof(ct_dec_splits[0]); i++) {
+        if (psa_aead_update(&op, ct + off, ct_dec_splits[i],
+                            dec + off, sizeof(dec) - off, &olen) != PSA_SUCCESS) {
+            ok = 0;
+        }
+        off += olen;
+    }
+    if (ok) {
+        if (psa_aead_verify(&op, dec + off, sizeof(dec) - off, &flen,
+                            tag, 16) != PSA_SUCCESS ||
+            off + flen != 60 ||
+            memcmp(dec, KAT_GCM128_PT, 60) != 0) {
+            ok = 0;
+        }
+    }
+    psa_aead_abort(&op);
+    psa_destroy_key(kid);
+
+    return report_test("aes128-gcm-multipart", ok);
+}
+
+static int test_chacha20_counter_wrap(void)
+{
+    uint8_t in[65], out[65];
+    mbedtls_chacha20_context ctx;
+    int ok = 1;
+
+    memset(in, 0x5A, sizeof(in));
+
+    /* Case 1: full 64-byte final block at counter=0xFFFFFFFF, then +1 byte must fail */
+    mbedtls_chacha20_init(&ctx);
+    if (mbedtls_chacha20_setkey(&ctx, KAT_CHACHA_KEY) != 0 ||
+        mbedtls_chacha20_starts(&ctx, KAT_CHACHA_IV, 0xFFFFFFFFu) != 0 ||
+        mbedtls_chacha20_update(&ctx, 64, in, out) != 0 ||
+        mbedtls_chacha20_update(&ctx, 0, in, out) != 0 ||
+        mbedtls_chacha20_update(&ctx, 1, in, out) != MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA) {
+        ok = 0;
+    }
+    mbedtls_chacha20_free(&ctx);
+
+    /* Case 2: partial final block (20 + 44 = 64), then +1 byte must fail */
+    mbedtls_chacha20_init(&ctx);
+    if (mbedtls_chacha20_setkey(&ctx, KAT_CHACHA_KEY) != 0 ||
+        mbedtls_chacha20_starts(&ctx, KAT_CHACHA_IV, 0xFFFFFFFFu) != 0 ||
+        mbedtls_chacha20_update(&ctx, 20, in, out) != 0 ||
+        mbedtls_chacha20_update(&ctx, 44, in + 20, out + 20) != 0 ||
+        mbedtls_chacha20_update(&ctx, 1, in, out) != MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA) {
+        ok = 0;
+    }
+    mbedtls_chacha20_free(&ctx);
+
+    /* Case 3: partial final block (20) followed by 45 bytes (>44 remaining) must fail */
+    mbedtls_chacha20_init(&ctx);
+    if (mbedtls_chacha20_setkey(&ctx, KAT_CHACHA_KEY) != 0 ||
+        mbedtls_chacha20_starts(&ctx, KAT_CHACHA_IV, 0xFFFFFFFFu) != 0 ||
+        mbedtls_chacha20_update(&ctx, 20, in, out) != 0 ||
+        mbedtls_chacha20_update(&ctx, 45, in, out) != MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA) {
+        ok = 0;
+    }
+    mbedtls_chacha20_free(&ctx);
+
+    /* Case 4: single-shot mbedtls_chacha20_crypt rejects 65 bytes at counter=0xFFFFFFFF */
+    if (mbedtls_chacha20_crypt(KAT_CHACHA_KEY, KAT_CHACHA_IV, 0xFFFFFFFFu,
+                               64, in, out) != 0 ||
+        mbedtls_chacha20_crypt(KAT_CHACHA_KEY, KAT_CHACHA_IV, 0xFFFFFFFFu,
+                               65, in, out) != MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA) {
+        ok = 0;
+    }
+
+    return report_test("chacha20-counter-wrap", ok);
+}
+
 static int test_sha2_kat(void)
 {
     uint8_t out[64];
@@ -303,9 +435,11 @@ int main(void)
     failed |= test_aes_cbc_kat("aes256-cbc-kat", KAT_AES256_KEY, 32, KAT_AES256_CBC_CT);
     failed |= test_aes_ctr_kat();
     failed |= test_aes_gcm_kat();
+    failed |= test_aes_gcm_multipart();
     failed |= test_sha2_kat();
     failed |= test_hmac_kat();
     failed |= test_chacha20_poly1305_kat();
+    failed |= test_chacha20_counter_wrap();
 
     return failed;
 }

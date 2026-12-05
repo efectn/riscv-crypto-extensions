@@ -39,6 +39,7 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `software/examples/` | Small firmware examples, including `crypto_smoke.c` |
 | `tb/cocotb/` | Unit and coprocessor tests with Python reference models |
 | `tb/integration/act4/` | ACT4 runner and its separate runtime/linker configuration |
+| `tb/benchmarks/common/` | Shared build and runner logic, expected benchmark cases (`benchmark_cases.json`), common KAT vectors, and the TLS loopback byte ring buffer |
 | `tb/benchmarks/common/rv32_zkn/` | Shared library-independent RV32 `Zkn` crypto primitives (AES, AES-GCM/CCM, GHASH, SHA-256/512, ChaCha20) |
 | `tb/benchmarks/common/rv32_zks/` | Shared library-independent RV32 `Zks` crypto primitives (SM3, SM4-ECB/CBC/CTR/GCM) |
 | `tb/benchmarks/algorithms/` | Algorithm implementations, vectors, runner, and shared `common/bench.{c,h}` |
@@ -57,6 +58,8 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `tb/benchmarks/mcuboot/hal/` | Static `.bss` RAM-backed flash map backend with write-fault power-fail injection (`hal_flash_sim.c`) and key/security-counter HAL (`hal_keys_sim.c`) |
 | `tb/benchmarks/mcuboot/harness/` | `imgtool.py` fixture generator (`gen_mcuboot_images.py`), security/rollback/power-fail tests (`test_mcuboot.c`), and end-to-end `boot_go`/crypto-phase benchmarks (`bench_mcuboot.c`) |
 | `sim/` | Additional simulator file lists; check consumers before changing them |
+| `.github/` | GitHub Actions composite environment setup (`setup-rv32-env`) and separate test (`ci-tests.yml`) and benchmark (`ci-benchmarks.yml`) workflows |
+| `scripts/ci/build_pages.py`, `docs/dashboard/` | Validate benchmark JSON artifacts and render the GitHub Pages dashboard |
 | `Makefile` | Test, simulator, firmware, compliance, and benchmark entry points |
 
 ## Implemented ISA Extensions
@@ -195,12 +198,17 @@ Start with the narrowest relevant check, then run the integration checks below. 
 | Decoder or instruction encoding | `decoder`, `coprocessor`, ACT4, integrated crypto smoke |
 | Controller or CV-X-IF timing | `controller`, `datapath`, `coprocessor`, crypto smoke, ACT4; benchmark comparison for performance changes |
 | Datapath or coprocessor wiring | `datapath`, `coprocessor`, relevant unit tests, crypto smoke, ACT4 |
-| Core wrapper, simulator memory/MMIO, startup, linker | Rebuild simulator, run `add.c` and crypto smoke, then ACT4 and affected algorithm/BearSSL/Mbed TLS workloads |
-| Shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`) | `test-bearssl`, `test-mbedtls`, and affected primitive/TLS benchmarks across all consuming libraries |
+| Core wrapper, simulator memory/MMIO, startup, linker | Rebuild simulator, run `add.c` and crypto smoke, then ACT4 and affected algorithm/library/bootloader workloads |
+| Shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`) | `test-bearssl`, `test-mbedtls`, `test-wolfssl`, `test-wolfboot`, `test-mcuboot`, and affected benchmarks across all consuming libraries |
+| Shared RV32 `Zks` core (`tb/benchmarks/common/rv32_zks/`) | `test-wolfssl`, `benchmark-wolfssl`, and `benchmark-wolfssl-tls` |
 | Algorithm implementation or vectors | Algorithm runner, checking reference and crypto correctness; compare performance when relevant |
-| Shared benchmark counters/output or runner logic | Algorithm, BearSSL, and Mbed TLS modes consuming the changed interface |
+| Shared benchmark counters/output, `runner_common.py`, or `benchmark_cases.json` | All consuming runners, host checks with `python3 scripts/ci/test_benchmarks.py`, and Pages generation for the affected suites |
+| Benchmark workflow or dashboard | Host checks with `python3 scripts/ci/test_benchmarks.py` and `node --test scripts/ci/test_dashboard.js`, plus a Pages build from runner artifacts |
 | BearSSL adapter or harness | `test-bearssl`, relevant primitive benchmarks, TLS benchmark when affected algorithms/TLS paths are used |
-| Mbed TLS adapter, config, or harness | `test-mbedtls`, `benchmark-mbedtls`, and `benchmark-mbedtls-tls` when TLS paths are affected |
+| Mbed TLS adapter, config, or harness | `test-mbedtls`, `benchmark-mbedtls`, `benchmark-mbedtls-tls` when TLS paths are affected, and `test-mcuboot` for shared TF-PSA-Crypto adapters |
+| wolfSSL adapter, config, SM3/SM4 provider, or harness | `test-wolfssl`, `benchmark-wolfssl`, `benchmark-wolfssl-tls`, `benchmark-wolfssl-dtls`, and `test-wolfboot` when shared `wolfcrypt_rv32_cb.c` changes |
+| wolfBoot HAL, config, fixtures, or harness | `test-wolfboot` and `benchmark-wolfboot` |
+| MCUboot HAL, config, fixtures, or harness | `test-mcuboot` and `benchmark-mcuboot` |
 | Build recipes/source lists | Build and run affected targets; check baseline and crypto variants if flags/source selection change |
 
 There is no top-level `test-all` target or algorithm filter in the current algorithm runner. Do not document imaginary options. If dependencies prevent required checks, run independent checks and state exactly what remains unverified.
@@ -263,7 +271,7 @@ make benchmark-algorithms
 
 - Runner: `tb/benchmarks/algorithms/run.py`; rebuilds the simulator and runs AES, SHA-256, SHA-512, SM3, SM4, and ChaCha20.
 - Each algorithm has separate `reference` and `crypto` ELFs. Build reference for `rv32im_zicsr` so GCC cannot silently optimize it with crypto/bitmanip instructions.
-- Runner checks disassembly for selected algorithm-specific instruction families, expected row counts, and matching reference/crypto cases, and propagates failures. Its instruction check is not an exhaustive scan for every forbidden extension opcode; inspect disassembly when changing flags/backend selection.
+- Runner checks disassembly for selected algorithm-specific instruction families and checks both variants against the exact case keys in `tb/benchmarks/common/benchmark_cases.json`. Inspect disassembly when changing flags/backend selection.
 - Artifacts: `build/benchmarks/<algorithm>_<variant>/main.{elf,vmem}`. Current RAM: **65536** bytes; cycle limit: **10000000**.
 
 ### Counter and reporting contract
@@ -277,6 +285,9 @@ Use shared `tb/benchmarks/algorithms/common/bench.h` and `bench.c`:
 - Output: `BENCH <test> <bytes_hex> <cycles_hex> <instr_hex> <PASS|FAIL>\n`. Numbers are 16-digit lowercase hexadecimal. Preserve the protocol or update every parser.
 - Counters must be nonzero for a passing row. Byte count zero is valid for overhead and non-byte workloads such as setup/handshake.
 - Tables report cycles, instructions, CPI, cycles/byte, bytes/cycle, and reference-cycles/crypto-cycles speedup. Byte-normalized metrics are omitted for zero-byte workloads.
+- Benchmark runners validate exact `(name, bytes)` pairs for each mode and profile using `benchmark_cases.json`. Update the manifest together with any workload additions, removals, or size changes.
+- Set `BENCHMARK_RESULTS` to a JSON output path to emit validated counters, ELF section sizes, simulator identity, and comparison inputs. GitHub Actions publishes the JSON and raw log for each selected suite. The dashboard compares runs only when their selected workload keys and measurement metadata match.
+- CI builds Verilator from the release pinned in `.github/actions/setup-rv32-env/verilator-version`. The integrated simulator cache includes the CV32E40X gitlink and the setup action inputs.
 
 ### Shared RV32 `Zkn` & `Zks` cores (`tb/benchmarks/common/rv32_zkn/`, `rv32_zks/`)
 

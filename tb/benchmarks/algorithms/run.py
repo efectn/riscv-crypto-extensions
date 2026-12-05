@@ -1,89 +1,45 @@
 #!/usr/bin/env python3
 
 import os
-import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.insert(0, str(ROOT / "tb/benchmarks/common"))
+
+import runner_common as rc  # noqa: E402
+
 BUILD = ROOT / "build/benchmarks"
-CROSS = os.getenv("CROSS_COMPILE", "riscv64-elf-")
+CROSS = rc.cross_prefix()
+ALGORITHMS = ("aes", "sha256", "sha512", "sm3", "sm4", "chacha20")
+REF_ARCH = "rv32im_zicsr"
+MEM_SIZE = 65536
+MAX_CYCLES = 10_000_000
 CRYPTO = "rv32im_zicsr_zbkb_zbkc_zbkx_zknd_zkne_zknh_zksed_zksh"
-RESULT_FORMAT = "{:<6} {:>8} {:>8} {:>5} {:>8} {:>8}"
-COLUMNS = RESULT_FORMAT.format("Result", "Cycles", "Instr.", "CPI", "Cyc/B", "B/cyc")
+COLUMNS = rc.COLUMNS
 
-def simulate(command, label, expected, on_line):
-    output = []
-    errors = []
-    started = time.monotonic()
-    completed = 0
-    print(f"Running {label} (0/{expected})...", file=sys.stderr, flush=True)
-
-    def read_output(process):
-        nonlocal completed
-        try:
-            for line in process.stdout:
-                output.append(line)
-                if line.startswith("BENCH "):
-                    completed += 1
-                    on_line(line)
-        except Exception as error:
-            errors.append(error)
-            process.kill()
-
-    with subprocess.Popen(list(map(str, command)), cwd=ROOT, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
-        reader = threading.Thread(target=read_output, args=(process,))
-        reader.start()
-        try:
-            process.wait(timeout=180)
-        finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            reader.join()
-
-    if errors:
-        raise errors[0]
-
-    elapsed = time.monotonic() - started
-    print(f"{label}: {completed}/{expected} completed in {elapsed:.1f}s",
-          file=sys.stderr, flush=True)
-    return subprocess.CompletedProcess(command, process.returncode, "".join(output))
-
-def run(command, check=True):
-    result = subprocess.run(
-        list(map(str, command)), cwd=ROOT, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
-    )
-    if check and result.returncode:
-        raise RuntimeError(result.stdout)
-    return result
-
-def benchmark(algorithm, variant, on_result=None):
+def benchmark(algorithm, variant):
     source = HERE / algorithm / f"{algorithm}_{variant}"
     dest = BUILD / f"{algorithm}_{variant}"
     dest.mkdir(parents=True, exist_ok=True)
     elf, vmem = dest / "main.elf", dest / "main.vmem"
     crypto_arch = "rv32im_zicsr_zbkb" if algorithm == "chacha20" else CRYPTO
-    arch = crypto_arch if variant == "crypto" else "rv32im_zicsr"
+    arch = crypto_arch if variant == "crypto" else REF_ARCH
     sources = sorted(source.glob("*.c")) + [
         p for p in sorted(source.glob("*.S")) if p.name != "aes_common.S"
     ]
-    run([
+    rc.run_cmd([
         CROSS + "gcc", f"-march={arch}", "-mabi=ilp32", "-mstrict-align", "-O2",
         "-ffreestanding", "-fno-pic", "-fno-pie", "-msmall-data-limit=0",
         "-ffunction-sections", "-fdata-sections",
         f"-I{HERE / algorithm}", f"-I{HERE / 'common'}",
         "-nostdlib", "-nostartfiles", "-static", "-Wl,--gc-sections",
-        "-Wl,--defsym=__memory_size=65536", "-T", ROOT / "sim_model/linker.ld",
+        f"-Wl,--defsym=__memory_size={MEM_SIZE}", "-T", ROOT / "sim_model/linker.ld",
         ROOT / "sim_model/crt0.S", HERE / "common/bench.c",
         HERE / algorithm / "main.c", *sources, "-lc", "-lgcc", "-o", elf,
     ])
-    disassembly = run([CROSS + "objdump", "-d", elf]).stdout
+    disassembly = rc.run_cmd([CROSS + "objdump", "-d", elf]).stdout
     crypto_ops = ("aes32", "sha256", "sha512", "sm3p", "sm4ed", "sm4ks")
     if algorithm == "chacha20":
         crypto_ops = ("rol", "ror", "rori")
@@ -93,63 +49,48 @@ def benchmark(algorithm, variant, on_result=None):
     ]
     if any(op.startswith(crypto_ops) for op in instructions) != (variant == "crypto"):
         raise RuntimeError(f"{algorithm}/{variant}: unexpected crypto instructions")
-    run([CROSS + "objcopy", "-O", "verilog", "--verilog-data-width=4", elf, vmem])
-    expected = {
-        "aes": 61, "sm4": 25, "sha256": 17, "sha512": 17, "sm3": 20, "chacha20": 25,
-    }[algorithm]
-    rows = {}
+    rc.run_cmd([CROSS + "objcopy", "-O", "verilog", "--verilog-data-width=4", elf, vmem])
+    label = f"{algorithm}/{variant}"
+    result, _ = rc.run_sim(vmem, MEM_SIZE, MAX_CYCLES, label=label, prefix="BENCH ", timeout=180)
+    rows = rc.parse_bench_lines(result.stdout, label, expected_keys=rc.benchmark_keys(f"algorithms/{algorithm}"))
+    return elf, rows
 
-    def receive(line):
-        _, test, size, cycles, instructions, status = line.split()
-        size, cycles, instructions = (int(x, 16) for x in (size, cycles, instructions))
-        if not cycles or not instructions:
-            status = "FAIL"
-        if (test, size) in rows:
-            raise RuntimeError(f"{algorithm}/{variant}: duplicate test {test}/{size}")
-        rows[test, size] = cycles, instructions, status
-        if on_result:
-            on_result(test, size, rows[test, size])
-
-    result = simulate([
-        ROOT / "build/cv32e40x/Vcv32e40x_top", "0", vmem, "65536", "10000000",
-    ], f"{algorithm}/{variant}", expected, receive)
-    failed = any(row[2] != "PASS" for row in rows.values())
-    if len(rows) != expected or result.returncode != int(failed):
-        raise RuntimeError(f"{algorithm}/{variant}: incomplete run\n{result.stdout}")
-    return rows
-
-def format_result(row, size):
-    cycles, instructions, status = row
-    cpi = f"{cycles / instructions:.2f}" if instructions else "-"
-    cpb = f"{cycles / size:.2f}" if size and cycles else "-"
-    bpc = f"{size / cycles:.5f}" if size and cycles else "-"
-    return RESULT_FORMAT.format(status, cycles, instructions, cpi, cpb, bpc)
 
 def main():
-    print("Building CV32E40X simulator...", flush=True)
-    run(["make", "cv32e40x-build"])
+    sim_bin = ROOT / "build/cv32e40x/Vcv32e40x_top"
+    if not (os.getenv("SKIP_SIM_BUILD") == "1" and sim_bin.is_file()):
+        print("Building CV32E40X simulator...", flush=True)
+        rc.run_cmd(["make", "cv32e40x-build"])
     prefix = f"{'Algorithm':<9} {'Test':<15} {'Bytes':>5}"
     print(f"{'':{len(prefix)}} | {'Reference':^{len(COLUMNS)}} | {'Crypto':^{len(COLUMNS)}} |")
     print(f"{prefix} | {COLUMNS} | {COLUMNS} | Speedup", flush=True)
-    failed = False
-    for algorithm in ("aes", "sha256", "sha512", "sm3", "sm4", "chacha20"):
-        crypto = benchmark(algorithm, "crypto")
-
-        def show_result(test, size, ref):
-            nonlocal failed
-            opt = crypto[test, size]
-            ok = ref[2] == opt[2] == "PASS"
-            failed |= not ok
-            speedup = f"{ref[0] / opt[0]:.2f}x" if ok and test != "overhead" else "-"
+    all_ref = []
+    all_crypto = []
+    elfs = []
+    for algorithm in ALGORITHMS:
+        crypto_elf, crypto = benchmark(algorithm, "crypto")
+        ref_elf, reference = benchmark(algorithm, "reference")
+        rc.match_bench_rows(reference, crypto, algorithm)
+        elfs.extend((ref_elf, crypto_elf))
+        for r, c in zip(reference, crypto):
+            name, size = r[:2]
+            speedup = f"{r[2] / c[2]:.2f}x" if name != "overhead" else "-"
             print(
-                f"{algorithm:<9} {test:<15} {size:>5} | {format_result(ref, size)} | "
-                f"{format_result(opt, size)} | {speedup:>7}", flush=True,
+                f"{algorithm:<9} {name:<15} {size:>5} | "
+                f"{rc.format_bench_result(r[4], size, r[2], r[3], 5)} | "
+                f"{rc.format_bench_result(c[4], size, c[2], c[3], 5)} | {speedup:>7}",
+                flush=True,
             )
+            all_ref.append((f"{algorithm}/{name}", *r[1:]))
+            all_crypto.append((f"{algorithm}/{name}", *c[1:]))
+    rc.export_benchmark(
+        "algorithms", all_ref, all_crypto, elfs=elfs,
+        input_files=tuple(HERE / algorithm / name for algorithm in ALGORITHMS
+                          for name in ("main.c", "vectors.h")),
+        configuration=[REF_ARCH, CRYPTO, "rv32im_zicsr_zbkb", MEM_SIZE, MAX_CYCLES],
+    )
+    return 0
 
-        reference = benchmark(algorithm, "reference", show_result)
-        if reference.keys() != crypto.keys():
-            raise RuntimeError(f"{algorithm}: reference/crypto test mismatch")
-    return int(failed)
 
 if __name__ == "__main__":
     try:

@@ -5,24 +5,20 @@
 #define MBEDTLS_BAREMETAL_HEAP_SIZE 131072
 #include "bench.h"
 #include "mbedtls_baremetal.h"
+#include "tls_ringbuf.h"
 #include "mbedtls/ssl.h"
 
 #define PIPE_CAP 8192
 
 typedef struct {
-    uint8_t data[PIPE_CAP];
-    size_t head;
-    size_t tail;
-    size_t count;
-} mem_pipe;
-
-typedef struct {
-    mem_pipe *tx;
-    mem_pipe *rx;
+    tls_ringbuf_t *tx;
+    tls_ringbuf_t *rx;
 } bio_pair;
 
-static mem_pipe pipe_c2s;
-static mem_pipe pipe_s2c;
+static uint8_t pipe_c2s_buf[PIPE_CAP];
+static uint8_t pipe_s2c_buf[PIPE_CAP];
+static tls_ringbuf_t pipe_c2s = { pipe_c2s_buf, PIPE_CAP, 0, 0, 0 };
+static tls_ringbuf_t pipe_s2c = { pipe_s2c_buf, PIPE_CAP, 0, 0, 0 };
 static bio_pair cli_bio = { &pipe_c2s, &pipe_s2c };
 static bio_pair srv_bio = { &pipe_s2c, &pipe_c2s };
 
@@ -37,46 +33,22 @@ static const uint8_t PSK_KEY[16] = {
 };
 static const uint8_t PSK_ID[] = "rv32-zkn-psk";
 
-static void pipe_reset(mem_pipe *p)
-{
-    p->head = p->tail = p->count = 0;
-}
-
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
 {
-    mem_pipe *p = ((bio_pair *)ctx)->tx;
-    if (p->count == PIPE_CAP) {
-        return MBEDTLS_ERR_SSL_WANT_WRITE;
-    }
-    size_t avail = PIPE_CAP - p->count;
-    size_t n = len < avail ? len : avail;
-    for (size_t i = 0; i < n; i++) {
-        p->data[p->tail] = buf[i];
-        p->tail = (p->tail + 1u) % PIPE_CAP;
-    }
-    p->count += n;
-    return (int)n;
+    size_t n = tls_ringbuf_write(((bio_pair *)ctx)->tx, buf, len);
+    return n == 0 ? MBEDTLS_ERR_SSL_WANT_WRITE : (int)n;
 }
 
 static int bio_recv(void *ctx, unsigned char *buf, size_t len)
 {
-    mem_pipe *p = ((bio_pair *)ctx)->rx;
-    if (p->count == 0) {
-        return MBEDTLS_ERR_SSL_WANT_READ;
-    }
-    size_t n = len < p->count ? len : p->count;
-    for (size_t i = 0; i < n; i++) {
-        buf[i] = p->data[p->head];
-        p->head = (p->head + 1u) % PIPE_CAP;
-    }
-    p->count -= n;
-    return (int)n;
+    size_t n = tls_ringbuf_read(((bio_pair *)ctx)->rx, buf, len);
+    return n == 0 ? MBEDTLS_ERR_SSL_WANT_READ : (int)n;
 }
 
 static int tls_setup(mbedtls_ssl_protocol_version ver, const int *ciphersuites)
 {
-    pipe_reset(&pipe_c2s);
-    pipe_reset(&pipe_s2c);
+    tls_ringbuf_reset(&pipe_c2s);
+    tls_ringbuf_reset(&pipe_s2c);
 
     mbedtls_ssl_init(&cli_ssl);
     mbedtls_ssl_init(&srv_ssl);

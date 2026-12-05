@@ -17,17 +17,23 @@ enum {
     SM4_DEC_TYPE    = 0
 };
 
+enum wc_Sm4KeySchedule {
+    SM4_RK_EMPTY,
+    SM4_RK_SOFTWARE,
+    SM4_RK_RV32_ENCRYPT,
+    SM4_RK_RV32_DECRYPT
+};
+
 typedef struct wc_Sm4 {
     word32  rk[32];
     byte    key[SM4_KEY_SIZE];
     byte    iv[SM4_IV_SIZE];
     word32  left;
     byte    tmp[SM4_BLOCK_SIZE];
-    int     dir;
+    enum wc_Sm4KeySchedule rk_schedule;
     void*   heap;
 #ifdef WOLF_CRYPTO_CB
     int     devId;
-    void*   devCtx;
 #endif
 } wc_Sm4;
 

@@ -70,11 +70,15 @@ static inline uint8_t *mcuboot_sim_find_tlv(uint8_t *slot_buf, uint16_t want_typ
     if (hdr.ih_magic != IMAGE_MAGIC) {
         return NULL;
     }
+    if (hdr.ih_hdr_size > MCUBOOT_SIM_SLOT_SIZE ||
+        hdr.ih_img_size > MCUBOOT_SIM_SLOT_SIZE - hdr.ih_hdr_size) {
+        return NULL;
+    }
     uint32_t off = (uint32_t)hdr.ih_hdr_size + hdr.ih_img_size;
 
     /* Walk protected TLV area first (if present), then unprotected TLV area. */
     for (int area = 0; area < 2; area++) {
-        if (off + sizeof(struct image_tlv_info) > MCUBOOT_SIM_SLOT_SIZE) {
+        if (off > MCUBOOT_SIM_SLOT_SIZE - (uint32_t)sizeof(struct image_tlv_info)) {
             return NULL;
         }
         struct image_tlv_info info;
@@ -86,12 +90,19 @@ static inline uint8_t *mcuboot_sim_find_tlv(uint8_t *slot_buf, uint16_t want_typ
         } else {
             return NULL;
         }
+        if (info.it_tlv_tot < (uint32_t)sizeof(struct image_tlv_info) ||
+            info.it_tlv_tot > MCUBOOT_SIM_SLOT_SIZE - off) {
+            return NULL;
+        }
         uint32_t end = off + info.it_tlv_tot;
         uint32_t cur = off + (uint32_t)sizeof(struct image_tlv_info);
-        while (cur + sizeof(struct image_tlv) <= end && end <= MCUBOOT_SIM_SLOT_SIZE) {
+        while (cur <= end - (uint32_t)sizeof(struct image_tlv)) {
             struct image_tlv tlv;
             memcpy(&tlv, slot_buf + cur, sizeof(tlv));
             uint32_t val_off = cur + (uint32_t)sizeof(struct image_tlv);
+            if ((uint32_t)tlv.it_len > end - val_off) {
+                return NULL;
+            }
             if (tlv.it_type == want_type) {
                 if (out_len != NULL) {
                     *out_len = tlv.it_len;

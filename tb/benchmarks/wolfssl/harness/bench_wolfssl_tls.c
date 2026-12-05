@@ -6,6 +6,7 @@
 #define USE_CERT_BUFFERS_256
 #include "bench.h"
 #include "wolfssl_baremetal.h"
+#include "tls_ringbuf.h"
 
 #include <wolfssl/ssl.h>
 #include <wolfssl/certs_test.h>
@@ -13,19 +14,14 @@
 #define PIPE_CAP 16384
 
 typedef struct {
-    uint8_t data[PIPE_CAP];
-    size_t head;
-    size_t tail;
-    size_t count;
-} mem_pipe;
-
-typedef struct {
-    mem_pipe *tx;
-    mem_pipe *rx;
+    tls_ringbuf_t *tx;
+    tls_ringbuf_t *rx;
 } bio_pair;
 
-static mem_pipe pipe_c2s;
-static mem_pipe pipe_s2c;
+static uint8_t pipe_c2s_buf[PIPE_CAP];
+static uint8_t pipe_s2c_buf[PIPE_CAP];
+static tls_ringbuf_t pipe_c2s = { pipe_c2s_buf, PIPE_CAP, 0, 0, 0 };
+static tls_ringbuf_t pipe_s2c = { pipe_s2c_buf, PIPE_CAP, 0, 0, 0 };
 static bio_pair cli_bio = { &pipe_c2s, &pipe_s2c };
 static bio_pair srv_bio = { &pipe_s2c, &pipe_c2s };
 
@@ -39,42 +35,23 @@ static const uint8_t PSK_KEY[16] = {
 static const char PSK_ID[] = "rv32-wolf-psk";
 static const char *g_active_cipher = NULL;
 
-static void pipe_reset(mem_pipe *p)
+static void pipe_reset(tls_ringbuf_t *p)
 {
-    p->head = p->tail = p->count = 0;
+    tls_ringbuf_reset(p);
 }
 
 static int bio_send(WOLFSSL *ssl, char *buf, int sz, void *ctx)
 {
     (void)ssl;
-    mem_pipe *p = ((bio_pair *)ctx)->tx;
-    if (p->count == PIPE_CAP) {
-        return WOLFSSL_CBIO_ERR_WANT_WRITE;
-    }
-    size_t avail = PIPE_CAP - p->count;
-    size_t n = (size_t)sz < avail ? (size_t)sz : avail;
-    for (size_t i = 0; i < n; i++) {
-        p->data[p->tail] = (uint8_t)buf[i];
-        p->tail = (p->tail + 1u) % PIPE_CAP;
-    }
-    p->count += n;
-    return (int)n;
+    size_t n = tls_ringbuf_write(((bio_pair *)ctx)->tx, (const uint8_t *)buf, (size_t)sz);
+    return n == 0 ? WOLFSSL_CBIO_ERR_WANT_WRITE : (int)n;
 }
 
 static int bio_recv(WOLFSSL *ssl, char *buf, int sz, void *ctx)
 {
     (void)ssl;
-    mem_pipe *p = ((bio_pair *)ctx)->rx;
-    if (p->count == 0) {
-        return WOLFSSL_CBIO_ERR_WANT_READ;
-    }
-    size_t n = (size_t)sz < p->count ? (size_t)sz : p->count;
-    for (size_t i = 0; i < n; i++) {
-        buf[i] = (char)p->data[p->head];
-        p->head = (p->head + 1u) % PIPE_CAP;
-    }
-    p->count -= n;
-    return (int)n;
+    size_t n = tls_ringbuf_read(((bio_pair *)ctx)->rx, (uint8_t *)buf, (size_t)sz);
+    return n == 0 ? WOLFSSL_CBIO_ERR_WANT_READ : (int)n;
 }
 
 static unsigned int psk_client_cb(WOLFSSL *ssl, const char *hint,

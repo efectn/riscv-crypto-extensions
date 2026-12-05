@@ -124,9 +124,18 @@ def _export_pub_pem(pem_path: Path, out_pub_pem: Path) -> None:
     out_pub_pem.write_bytes(pub_pem)
 
 
+def _inputs_digest() -> str:
+    h = hashlib.sha256()
+    for p in (Path(__file__).resolve(), MCUBOOT_SCRIPTS / "imgtool/main.py"):
+        if p.is_file():
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
 def generate_all(out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = out_dir / ".fixtures_v2.stamp"
+    digest = _inputs_digest()
     expected_headers = [
         out_dir / "mcuboot_keys.h",
         out_dir / "mcuboot_fixtures_rsa2048_swap.h",
@@ -134,7 +143,11 @@ def generate_all(out_dir: Path) -> None:
         out_dir / "mcuboot_fixtures_ec384_kw256.h",
         out_dir / "mcuboot_fixtures_ec256_ecies.h",
     ]
-    if stamp.is_file() and all(h.is_file() for h in expected_headers):
+    if (
+        stamp.is_file()
+        and stamp.read_text().strip() == digest
+        and all(h.is_file() for h in expected_headers)
+    ):
         return
 
     imgtool = _ensure_imgtool()
@@ -370,7 +383,7 @@ def generate_all(out_dir: Path) -> None:
     ]
     (out_dir / "mcuboot_fixtures_ec256_ecies.h").write_text("\n".join(p4_h))
 
-    stamp.write_text("ok\n")
+    stamp.write_text(digest + "\n")
 
 
 if __name__ == "__main__":

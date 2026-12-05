@@ -8,6 +8,7 @@ without writing any files inside either submodule), generates deterministic
 fixture headers under build/benchmarks/wolfboot/gen/.
 """
 
+import hashlib
 import os
 import re
 import subprocess
@@ -164,15 +165,30 @@ def write_profile_header(path, guard, arrays):
     path.write_text("\n\n".join(body) + "\n")
 
 
+def _inputs_digest():
+    h = hashlib.sha256()
+    for p in (Path(__file__).resolve(), KEYTOOLS_DIR / "keygen.c", KEYTOOLS_DIR / "sign.c"):
+        if p.is_file():
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
 def generate():
     GEN_DIR.mkdir(parents=True, exist_ok=True)
     sentinel = GEN_DIR / "boot_images_gen.h"
+    stamp = GEN_DIR / ".fixtures.sha256"
+    digest = _inputs_digest()
     profile_headers = [
         GEN_DIR / "boot_images_ed25519_sha256_aes128.h",
         GEN_DIR / "boot_images_ecc256_sha384_aes256.h",
         GEN_DIR / "boot_images_ed25519_sha256_chacha.h",
     ]
-    if sentinel.is_file() and all(h.is_file() for h in profile_headers):
+    if (
+        sentinel.is_file()
+        and stamp.is_file()
+        and stamp.read_text().strip() == digest
+        and all(h.is_file() for h in profile_headers)
+    ):
         return
 
     keygen_bin, sign_bin = build_host_tools()
@@ -301,6 +317,7 @@ def generate():
         "#endif\n"
         "#endif /* BOOT_IMAGES_GEN_H */\n"
     )
+    stamp.write_text(digest + "\n")
     print(f"Generated wolfBoot fixture headers in {GEN_DIR}")
 
 

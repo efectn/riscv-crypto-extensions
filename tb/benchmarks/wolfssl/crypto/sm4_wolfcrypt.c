@@ -256,6 +256,14 @@ void wc_Sm4Free(wc_Sm4 *sm4)
     }
 }
 
+static void sm4_sw_ensure_rk(wc_Sm4 *sm4)
+{
+    if (sm4->rk_schedule != SM4_RK_SOFTWARE) {
+        sm4_sw_keysched(sm4->rk, sm4->key);
+        sm4->rk_schedule = SM4_RK_SOFTWARE;
+    }
+}
+
 int wc_Sm4SetKey(wc_Sm4 *sm4, const byte *key, word32 len)
 {
     if (sm4 == NULL || key == NULL || len != SM4_KEY_SIZE) {
@@ -263,14 +271,14 @@ int wc_Sm4SetKey(wc_Sm4 *sm4, const byte *key, word32 len)
     }
     XMEMCPY(sm4->key, key, SM4_KEY_SIZE);
     sm4->left = 0;
+    sm4->rk_schedule = SM4_RK_EMPTY;
 #ifdef WOLF_CRYPTO_CB
     if (sm4->devId != INVALID_DEVID) {
-        /* CryptoCB computes hardware key schedule on demand or caches in devCtx */
-        sm4->devCtx = NULL;
+        /* The first operation prepares the schedule for its selected backend. */
         return 0;
     }
 #endif
-    sm4_sw_keysched(sm4->rk, key);
+    sm4_sw_ensure_rk(sm4);
     return 0;
 }
 
@@ -302,6 +310,7 @@ int wc_Sm4EcbEncrypt(wc_Sm4 *sm4, byte *out, const byte *in, word32 sz)
         }
     }
 #endif
+    sm4_sw_ensure_rk(sm4);
     for (word32 i = 0; i < sz; i += SM4_BLOCK_SIZE) {
         sm4_sw_crypt_block(sm4->rk, 0, in + i, out + i);
     }
@@ -321,6 +330,7 @@ int wc_Sm4EcbDecrypt(wc_Sm4 *sm4, byte *out, const byte *in, word32 sz)
         }
     }
 #endif
+    sm4_sw_ensure_rk(sm4);
     for (word32 i = 0; i < sz; i += SM4_BLOCK_SIZE) {
         sm4_sw_crypt_block(sm4->rk, 1, in + i, out + i);
     }
@@ -342,6 +352,7 @@ int wc_Sm4CbcEncrypt(wc_Sm4 *sm4, byte *out, const byte *in, word32 sz)
         }
     }
 #endif
+    sm4_sw_ensure_rk(sm4);
     uint8_t blk[16];
     for (word32 i = 0; i < sz; i += SM4_BLOCK_SIZE) {
         for (int k = 0; k < 16; k++) {
@@ -366,6 +377,7 @@ int wc_Sm4CbcDecrypt(wc_Sm4 *sm4, byte *out, const byte *in, word32 sz)
         }
     }
 #endif
+    sm4_sw_ensure_rk(sm4);
     uint8_t saved[16];
     uint8_t dec[16];
     for (word32 i = 0; i < sz; i += SM4_BLOCK_SIZE) {
@@ -394,6 +406,7 @@ int wc_Sm4CtrEncrypt(wc_Sm4 *sm4, byte *out, const byte *in, word32 sz)
         }
     }
 #endif
+    sm4_sw_ensure_rk(sm4);
     while (sz > 0u) {
         if (sm4->left == 0u) {
             sm4_sw_crypt_block(sm4->rk, 0, sm4->iv, sm4->tmp);
@@ -455,6 +468,7 @@ int wc_Sm4GcmEncrypt(wc_Sm4 *sm4, byte *out, const byte *in, word32 sz,
         }
     }
 #endif
+    sm4_sw_ensure_rk(sm4);
     uint8_t zero[16] = { 0 };
     uint8_t h[16], j0[16], ctr[16], s[16] = { 0 }, ks[16], len_blk[16];
     sm4_ghash_tbl tbl;
@@ -512,6 +526,7 @@ int wc_Sm4GcmDecrypt(wc_Sm4 *sm4, byte *out, const byte *in, word32 sz,
         }
     }
 #endif
+    sm4_sw_ensure_rk(sm4);
     uint8_t zero[16] = { 0 };
     uint8_t h[16], j0[16], ctr[16], s[16] = { 0 }, ks[16], len_blk[16], tag[16];
     sm4_ghash_tbl tbl;

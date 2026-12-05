@@ -401,6 +401,82 @@ static int test_sm4_kat_and_modes(void)
     return report_test("sm4-kat-cbc-ctr-gcm", ok);
 }
 
+static int test_sm4_sw_fallback(void)
+{
+    /* Regression: valid-looking unregistered devId triggers CRYPTOCB_UNAVAILABLE
+     * and must lazily initialize the software key schedule for all SM4 modes. */
+    static const uint8_t SM4_K[16] = {
+        0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef,0xfe,0xdc,0xba,0x98,0x76,0x54,0x32,0x10
+    };
+    static const uint8_t SM4_CT[16] = {
+        0x68,0x1e,0xdf,0x34,0xd2,0x06,0x96,0x5e,0x86,0xb3,0xe9,0x4f,0x53,0x6e,0x42,0x46
+    };
+    const int UNREGISTERED_DEVID = RV32_CRYPTO_DEVID + 99;
+    wc_Sm4 fb, hw;
+    uint8_t blk[16], tag_fb[16], tag_hw[16];
+    int ok = 1;
+
+    wc_Sm4Init(&fb, NULL, UNREGISTERED_DEVID);
+    wc_Sm4SetKey(&fb, SM4_K, 16);
+    if (wc_Sm4EcbEncrypt(&fb, blk, SM4_K, 16) != 0 ||
+        memcmp(blk, SM4_CT, 16) != 0 ||
+        wc_Sm4EcbDecrypt(&fb, dec_buf, blk, 16) != 0 ||
+        memcmp(dec_buf, SM4_K, 16) != 0) {
+        ok = 0;
+    }
+
+    fill_pattern(pt_buf, 64, 0x37u);
+    wc_Sm4Init(&hw, NULL, RV32_CRYPTO_DEVID);
+    wc_Sm4SetKey(&hw, SM4_K, 16);
+
+    wc_Sm4SetIV(&fb, IV16);
+    wc_Sm4SetIV(&hw, IV16);
+    if (wc_Sm4CbcEncrypt(&fb, ct_sw, pt_buf, 64) != 0 ||
+        wc_Sm4CbcEncrypt(&hw, ct_hw, pt_buf, 64) != 0 ||
+        memcmp(ct_sw, ct_hw, 64) != 0) {
+        ok = 0;
+    }
+
+    wc_Sm4SetIV(&fb, IV16);
+    wc_Sm4SetIV(&hw, IV16);
+    if (wc_Sm4CtrEncrypt(&fb, ct_sw, pt_buf, 53) != 0 ||
+        wc_Sm4CtrEncrypt(&hw, ct_hw, pt_buf, 53) != 0 ||
+        memcmp(ct_sw, ct_hw, 53) != 0) {
+        ok = 0;
+    }
+
+    if (wc_Sm4GcmEncrypt(&fb, ct_sw, pt_buf, 53, IV16, 12, tag_fb, 16, AAD16, sizeof(AAD16)) != 0 ||
+        wc_Sm4GcmEncrypt(&hw, ct_hw, pt_buf, 53, IV16, 12, tag_hw, 16, AAD16, sizeof(AAD16)) != 0 ||
+        memcmp(ct_sw, ct_hw, 53) != 0 ||
+        memcmp(tag_fb, tag_hw, 16) != 0 ||
+        wc_Sm4GcmDecrypt(&fb, dec_buf, ct_hw, 53, IV16, 12, tag_hw, 16, AAD16, sizeof(AAD16)) != 0 ||
+        memcmp(dec_buf, pt_buf, 53) != 0) {
+        ok = 0;
+    }
+
+    /* Keep the same context while switching the owner of its round keys. */
+    if (wc_Sm4EcbDecrypt(&hw, dec_buf, SM4_CT, sizeof(SM4_CT)) != 0 ||
+        memcmp(dec_buf, SM4_K, sizeof(SM4_K)) != 0) {
+        ok = 0;
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        rv32_wolfcrypt_cb_unregister();
+        if (wc_Sm4EcbDecrypt(&hw, dec_buf, SM4_CT, sizeof(SM4_CT)) != 0 ||
+            memcmp(dec_buf, SM4_K, sizeof(SM4_K)) != 0) {
+            ok = 0;
+        }
+        if (rv32_wolfcrypt_cb_register() != 0 ||
+            wc_Sm4EcbDecrypt(&hw, dec_buf, SM4_CT, sizeof(SM4_CT)) != 0 ||
+            memcmp(dec_buf, SM4_K, sizeof(SM4_K)) != 0) {
+            ok = 0;
+        }
+    }
+
+    wc_Sm4Free(&fb);
+    wc_Sm4Free(&hw);
+    return report_test("sm4-sw-fallback", ok);
+}
+
 static int test_hmac_kdf_cmac(void)
 {
     Hmac hmac;
@@ -465,6 +541,7 @@ int main(void)
     failed |= test_chacha20_poly1305();
     failed |= test_sm3_kat_and_cross();
     failed |= test_sm4_kat_and_modes();
+    failed |= test_sm4_sw_fallback();
     failed |= test_hmac_kdf_cmac();
 
     return failed;
