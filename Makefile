@@ -30,7 +30,7 @@ TRACE ?= 0
 CROSS_COMPILE ?= riscv64-elf-
 FW_CC := $(CROSS_COMPILE)gcc
 FW_OBJCOPY := $(CROSS_COMPILE)objcopy
-APP ?= software/examples/add.c
+APP ?= tb/examples/add.c
 FW_BUILD := $(BUILD_DIR)/firmware
 FW_NAME := $(basename $(notdir $(APP)))
 FW_ELF := $(FW_BUILD)/$(FW_NAME).elf
@@ -200,7 +200,7 @@ list:
 	@echo "  make test TEST=bitmap_unit WAVES=1  # generate an FST waveform"
 	@echo "  make cv32e40x-build  # build the CV32E40X C++ simulator"
 	@echo "  make cv32e40x-run VMEM=program.vmem [TRACE=1] [MEM_SIZE=65536] [MAX_CYCLE=1000]"
-	@echo "  make firmware [APP=software/examples/add.c] [CROSS_COMPILE=riscv64-elf-]"
+	@echo "  make firmware [APP=tb/examples/add.c] [CROSS_COMPILE=riscv64-elf-]"
 	@echo "  make firmware-run [APP=path/to/program.c|.S|.s] [MAX_CYCLE=20000]"
 	@echo "  make act4  # run RV32 scalar crypto integration tests against Sail"
 	@echo "  make benchmark-algorithms  # run the crypto algorithm benchmarks"

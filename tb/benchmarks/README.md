@@ -6,7 +6,7 @@ ChaCha20 implementation and vectors follow [RFC 8439](https://www.rfc-editor.org
 
 ## Benchmark dashboard
 
-The manual **CI Benchmarks & Pages** workflow runs the selected suites and uploads their validated JSON and raw logs. A dashboard entry represents one workflow run. Trends use matching workloads and measurement metadata on the latest run's branch. Reviews of the benchmark contract can run `python3 scripts/ci/test_benchmarks.py` and `node --test scripts/ci/test_dashboard.js`.
+The manual **CI Benchmarks & Pages** workflow runs the selected suites and uploads their validated JSON and raw logs. A dashboard entry represents one workflow run. Trends use matching workloads and measurement metadata on the latest run's branch. Reviews of the benchmark contract can run `python3 .github/scripts/test_benchmarks.py` and `node --test .github/scripts/test_dashboard.js`.
 
 To build a local dashboard from a single suite, run these commands from the repository root.
 
@@ -15,7 +15,7 @@ mkdir -p build/benchmark-results
 set -o pipefail
 BENCHMARK_RESULTS=build/benchmark-results/mbedtls-tls.json make benchmark-mbedtls-tls \
     2>&1 | tee build/benchmark-results/mbedtls-tls.log
-python3 scripts/ci/build_pages.py \
+python3 .github/scripts/build_pages.py \
     --results-dir build/benchmark-results \
     --template-dir docs/dashboard \
     --out-dir build/benchmark-site \

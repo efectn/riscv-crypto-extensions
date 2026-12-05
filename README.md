@@ -11,21 +11,32 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 ## Project Structure
 
 ```
-├── rtl/                    # SystemVerilog sources
-│   ├── common/             # Shared packages and helper functions
-│   └── units/              # Crypto units and S-box helpers
-│       ├── misc/           # AES and SM4 helper modules
-│       ├── aes_crypto_unit.sv
-│       ├── bitmap_unit.sv
-│       ├── clmul_unit.sv
-│       ├── nist_hash_unit.sv
-│       ├── shangmi_crypto_unit.sv
-│       ├── shangmi_hash_unit.sv
-│       └── xperm_unit.sv
+├── .github/                  # CI workflows, setup action, and Pages scripts
+├── docs/dashboard/           # Static GitHub Pages benchmark dashboard template
+├── rtl/                      # SystemVerilog sources
+│   ├── common/               # Shared packages and helper functions
+│   ├── units/                # 7 scalar-crypto functional units & S-box helpers
+│   ├── cv32e40x/             # CV32E40X core submodule
+│   ├── crypto_decoder.sv     # RV32 scalar-crypto instruction decoder
+│   ├── crypto_controller.sv  # CV-X-IF issue/commit/result FSM controller
+│   ├── crypto_datapath.sv    # Operand buffering, unit dispatch, and result mux
+│   ├── crypto_coprocessor.sv # Coprocessor top-level integration
+│   └── cv32e40x_top.sv       # CV32E40X + coprocessor CV-X-IF integration
+├── sim_model/                # Verilator C++ simulator, crt0.S, and linker script
 ├── tb/
-│   └── cocotb/             # Cocotb unit tests and test helpers
-├── sim/                    # Simulator file lists
-├── Makefile                # Test and waveform commands
+│   ├── cocotb/               # Cocotb unit, controller, datapath, and coprocessor tests
+│   ├── examples/             # Bare-metal smoke firmware (add.c, crypto_smoke.c)
+│   ├── integration/act4/     # ACT4 compliance runner against Sail
+│   └── benchmarks/
+│       ├── common/           # Shared RV32 Zkn/Zks cores, runner helpers, and KATs
+│       ├── instructions/     # Manual RV32 assembly CV-X-IF microbenchmarks
+│       ├── algorithms/       # Standalone AES, SHA-256/512, SM3, SM4, ChaCha20
+│       ├── bearssl/          # BearSSL tests, primitive & TLS 1.2 benchmarks
+│       ├── mbedtls/          # Mbed TLS 4.3 tests, primitive & TLS 1.2/1.3 benchmarks
+│       ├── wolfssl/          # wolfSSL/wolfCrypt tests, TLS 1.2/1.3 & DTLS 1.3
+│       ├── wolfboot/         # wolfBoot secure boot & encrypted OTA benchmarks
+│       └── mcuboot/          # MCUboot boot_go tests & Swap/Overwrite OTA benchmarks
+├── Makefile                  # Build, test, compliance, and benchmark targets
 ├── LICENSE
 └── README.md
 ```
@@ -62,9 +73,9 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
         - [x] Test crypto co-processor with mock signals.
         - [x] Connect it to real XIF interface and test it with real signals using the CV32E40X core
     - [ ] Improve XIF connection to core and memory model
-- [ ] Integration tests and benchmarks
-    - [ ] Testing
-        - [ ] Check https://github.com/riscv/riscv-crypto/blob/main/tests/compliance/test-plan-scalar.adoc plan and implement the tests for crypto co-processor
+- [x] Integration tests and benchmarks
+    - [x] Testing
+        - [x] Check https://github.com/riscv/riscv-crypto/blob/main/tests/compliance/test-plan-scalar.adoc plan and implement the tests for crypto co-processor
         - [x] Derive crypto tests from https://github.com/riscv/riscv-arch-test/tree/act4/tests/rv32i and run Verilator model aganist the golden-reference Spike simulator
         - [x] Implement cryptology algorithms in C using crypto instructions and run aganist test vectors
     - [x] Benchmarking

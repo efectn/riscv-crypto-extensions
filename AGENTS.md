@@ -36,7 +36,7 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `rtl/crypto_coprocessor.sv` | Decoder/controller/datapath integration |
 | `rtl/cv32e40x_top.sv` | Core configuration and CV-X-IF integration |
 | `sim_model/` | C++ simulator, bare-metal startup, and firmware linker script |
-| `software/examples/` | Small firmware examples, including `crypto_smoke.c` |
+| `tb/examples/` | Small firmware examples, including `crypto_smoke.c` |
 | `tb/cocotb/` | Unit and coprocessor tests with Python reference models |
 | `tb/integration/act4/` | ACT4 runner and its separate runtime/linker configuration |
 | `tb/benchmarks/common/` | Shared build and runner logic, expected benchmark cases (`benchmark_cases.json`), common KAT vectors, and the TLS loopback byte ring buffer |
@@ -58,9 +58,8 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `tb/benchmarks/mcuboot/config/` | Bare-metal MCUboot configuration (`mcuboot_config.h`, `sysflash.h`, `mcuboot_psa_config.h`) and RFC 3394 PSA AES-KW override (`bootutil/crypto/aes_kw.h`) |
 | `tb/benchmarks/mcuboot/hal/` | Static `.bss` RAM-backed flash map backend with write-fault power-fail injection (`hal_flash_sim.c`) and key/security-counter HAL (`hal_keys_sim.c`) |
 | `tb/benchmarks/mcuboot/harness/` | `imgtool.py` fixture generator (`gen_mcuboot_images.py`), security/rollback/power-fail tests (`test_mcuboot.c`), and end-to-end `boot_go`/crypto-phase benchmarks (`bench_mcuboot.c`) |
-| `sim/` | Additional simulator file lists; check consumers before changing them |
-| `.github/` | GitHub Actions composite environment setup (`setup-rv32-env`) and separate test (`ci-tests.yml`) and benchmark (`ci-benchmarks.yml`) workflows |
-| `scripts/ci/build_pages.py`, `docs/dashboard/` | Validate benchmark JSON artifacts and render the GitHub Pages dashboard |
+| `.github/` | GitHub Actions composite environment setup (`setup-rv32-env`), test (`ci-tests.yml`) and benchmark (`ci-benchmarks.yml`) workflows, and CI/Pages scripts (`.github/scripts/`) |
+| `docs/dashboard/` | Static HTML/JS template for the GitHub Pages benchmark dashboard |
 | `Makefile` | Test, simulator, firmware, compliance, and benchmark entry points |
 
 ## Implemented ISA Extensions
@@ -179,8 +178,8 @@ Link:      -nostdlib -nostartfiles -static -Wl,--gc-sections ... -lc -lgcc
 
 ```sh
 make cv32e40x-build
-make firmware-run APP=software/examples/add.c
-make firmware-run APP=software/examples/crypto_smoke.c MAX_CYCLE=100000
+make firmware-run APP=tb/examples/add.c
+make firmware-run APP=tb/examples/crypto_smoke.c MAX_CYCLE=100000
 make cv32e40x-run VMEM=build/firmware/crypto_smoke.vmem MEM_SIZE=65536 MAX_CYCLE=100000 TRACE=1
 ```
 
@@ -203,8 +202,8 @@ Start with the narrowest relevant check, then run the integration checks below. 
 | Shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`) | `test-bearssl`, `test-mbedtls`, `test-wolfssl`, `test-wolfboot`, `test-mcuboot`, and affected benchmarks across all consuming libraries |
 | Shared RV32 `Zks` core (`tb/benchmarks/common/rv32_zks/`) | `test-wolfssl`, `benchmark-wolfssl`, and `benchmark-wolfssl-tls` |
 | Algorithm implementation or vectors | Algorithm runner, checking reference and crypto correctness; compare performance when relevant |
-| Shared benchmark counters/output, `runner_common.py`, or `benchmark_cases.json` | All consuming runners, host checks with `python3 scripts/ci/test_benchmarks.py`, and Pages generation for the affected suites |
-| Benchmark workflow or dashboard | Host checks with `python3 scripts/ci/test_benchmarks.py` and `node --test scripts/ci/test_dashboard.js`, plus a Pages build from runner artifacts |
+| Shared benchmark counters/output, `runner_common.py`, or `benchmark_cases.json` | All consuming runners, host checks with `python3 .github/scripts/test_benchmarks.py`, and Pages generation for the affected suites |
+| Benchmark workflow or dashboard | Host checks with `python3 .github/scripts/test_benchmarks.py` and `node --test .github/scripts/test_dashboard.js`, plus a Pages build from runner artifacts |
 | BearSSL adapter or harness | `test-bearssl`, relevant primitive benchmarks, TLS benchmark when affected algorithms/TLS paths are used |
 | Mbed TLS adapter, config, or harness | `test-mbedtls`, `benchmark-mbedtls`, `benchmark-mbedtls-tls` when TLS paths are affected, and `test-mcuboot` for shared TF-PSA-Crypto adapters |
 | wolfSSL adapter, config, SM3/SM4 provider, or harness | `test-wolfssl`, `benchmark-wolfssl`, `benchmark-wolfssl-tls`, `benchmark-wolfssl-dtls`, and `test-wolfboot` when shared `wolfcrypt_rv32_cb.c` changes |
@@ -397,7 +396,7 @@ make benchmark-mcuboot
 3. Extend `crypto_decoder.sv`, including rejection of neighboring illegal encodings.
 4. Implement unit behavior while preserving handshakes and operand-independent timing; update datapath wiring if selection changes.
 5. Check operand routing, auxiliary bits, and result ID/destination retention. New units also affect `UNIT_NUM`, one-hot widths, and enum/index mapping.
-6. Update Makefile source lists, helper dependencies, supported tests, and relevant `sim/*.f` consumers. Keep packages before importing modules.
+6. Update Makefile source lists, helper dependencies, and supported tests. Keep packages before importing modules.
 7. Add independent semantic edge cases and decode/protocol regressions. Run the verification matrix, ACT4 where available, and integrated firmware coverage.
 8. Update the instruction inventory and affected documentation/benchmarks. Do not claim extension support until the required instruction set and integration are implemented and checked.
 

@@ -349,7 +349,7 @@ jobs:
           if [ -f build/pages-history/history.json ]; then
             prev_arg=(--prev-history build/pages-history/history.json)
           fi
-          python3 scripts/ci/build_pages.py \
+          python3 .github/scripts/build_pages.py \
             --results-dir build/benchmark-results \
             --expected-matrix "$BENCHMARK_MATRIX" \
             --template-dir docs/dashboard \

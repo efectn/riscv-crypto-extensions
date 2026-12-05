@@ -37,8 +37,8 @@ jobs:
       - name: Run benchmark runner and dashboard contract checks
         run: |
           set -euo pipefail
-          python3 scripts/ci/test_benchmarks.py
-          node --test scripts/ci/test_dashboard.js
+          python3 .github/scripts/test_benchmarks.py
+          node --test .github/scripts/test_dashboard.js
 
       - name: Run all Cocotb unit & coprocessor tests
         run: |
@@ -129,9 +129,9 @@ jobs:
       - name: Build and run add.c & crypto_smoke.c
         run: |
           set -euo pipefail
-          make firmware APP=software/examples/add.c
+          make firmware APP=tb/examples/add.c
           ./build/cv32e40x/Vcv32e40x_top 0 build/firmware/add.vmem 65536 20000
-          make firmware APP=software/examples/crypto_smoke.c
+          make firmware APP=tb/examples/crypto_smoke.c
           ./build/cv32e40x/Vcv32e40x_top 0 build/firmware/crypto_smoke.vmem 65536 100000
 
   app-tests:
