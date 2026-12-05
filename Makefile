@@ -112,8 +112,9 @@ test:
 
 cv32e40x-build:
 	@test -f $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv || { echo "CV32E40X sources missing; run: git submodule update --init --recursive"; exit 1; }
+	@mkdir -p "$(CV32_BUILD)"
 	$(SIM) --cc --exe --build -j $(VERILATOR_JOBS) --trace -Wno-fatal \
-		--top-module cv32e40x_top --Mdir $(CV32_BUILD) \
+		--top-module cv32e40x_top --Mdir "$(CV32_BUILD)" \
 		$(CV32_SOURCES) $(CRYPTO_SOURCES) $(RTL_DIR)/cv32e40x_top.sv $(PWD)/sim_model/main.cpp
 
 cv32e40x-run:
