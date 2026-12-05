@@ -24,6 +24,7 @@ SUITES = {
     "wolfssl-dtls": "wolfSSL DTLS 1.3",
     "wolfboot-bench": "wolfBoot Secure Boot",
     "mcuboot-bench": "MCUboot Secure Boot",
+    "instructions": "Instruction Streams",
 }
 
 
@@ -42,31 +43,54 @@ def load_suite(path: Path) -> dict:
             or not comparison["workload_inputs"]):
         raise ValueError(f"{path}: missing comparison metadata")
 
+    kind = result.get("kind", "comparison")
+    if kind not in ("comparison", "microbenchmark"):
+        raise ValueError(f"{path}: invalid benchmark kind {kind!r}")
+
     rows = []
     keys = set()
-    counter_fields = ("ref_cycles", "ref_instrs", "crypto_cycles", "crypto_instrs")
-    for raw in result["rows"]:
-        if set(raw) != {"name", "bytes", *counter_fields}:
-            raise ValueError(f"{path}: unexpected benchmark row fields")
-        name, nbytes = raw["name"], raw["bytes"]
-        if not isinstance(name, str) or type(nbytes) is not int or nbytes < 0:
-            raise ValueError(f"{path}: invalid workload identity")
-        key = name, nbytes
-        if key in keys:
-            raise ValueError(f"{path}: duplicate workload {key}")
-        keys.add(key)
-        counts = [raw[field] for field in counter_fields]
-        if any(type(count) is not int or count <= 0 for count in counts):
-            raise ValueError(f"{path}: invalid counters for {key}")
-        ref_cycles, ref_instrs, crypto_cycles, crypto_instrs = counts
-        rows.append({
-            **raw, "id": f"{name}@{nbytes}" if nbytes else name,
-            "ref_status": "PASS", "crypto_status": "PASS",
-            "ref_cpi": ref_cycles / ref_instrs, "crypto_cpi": crypto_cycles / crypto_instrs,
-            "ref_cpb": ref_cycles / nbytes if nbytes else None,
-            "crypto_cpb": crypto_cycles / nbytes if nbytes else None,
-            "speedup": ref_cycles / crypto_cycles,
-        })
+    if kind == "microbenchmark":
+        for raw in result["rows"]:
+            if set(raw) != {"name", "crypto_ops", "cycles", "instrs"}:
+                raise ValueError(f"{path}: unexpected benchmark row fields")
+            name, crypto_ops, cycles, instrs = raw["name"], raw["crypto_ops"], raw["cycles"], raw["instrs"]
+            if not isinstance(name, str) or type(crypto_ops) is not int or crypto_ops < 0:
+                raise ValueError(f"{path}: invalid workload identity")
+            key = name, crypto_ops
+            if key in keys:
+                raise ValueError(f"{path}: duplicate workload {key}")
+            keys.add(key)
+            if type(cycles) is not int or cycles <= 0 or type(instrs) is not int or instrs <= 0:
+                raise ValueError(f"{path}: invalid counters for {key}")
+            rows.append({
+                **raw, "id": name, "status": "PASS",
+                "cpi": cycles / instrs,
+                "cycles_per_crypto": cycles / crypto_ops if crypto_ops else None,
+            })
+    else:
+        counter_fields = ("ref_cycles", "ref_instrs", "crypto_cycles", "crypto_instrs")
+        for raw in result["rows"]:
+            if set(raw) != {"name", "bytes", *counter_fields}:
+                raise ValueError(f"{path}: unexpected benchmark row fields")
+            name, nbytes = raw["name"], raw["bytes"]
+            if not isinstance(name, str) or type(nbytes) is not int or nbytes < 0:
+                raise ValueError(f"{path}: invalid workload identity")
+            key = name, nbytes
+            if key in keys:
+                raise ValueError(f"{path}: duplicate workload {key}")
+            keys.add(key)
+            counts = [raw[field] for field in counter_fields]
+            if any(type(count) is not int or count <= 0 for count in counts):
+                raise ValueError(f"{path}: invalid counters for {key}")
+            ref_cycles, ref_instrs, crypto_cycles, crypto_instrs = counts
+            rows.append({
+                **raw, "id": f"{name}@{nbytes}" if nbytes else name,
+                "ref_status": "PASS", "crypto_status": "PASS",
+                "ref_cpi": ref_cycles / ref_instrs, "crypto_cpi": crypto_cycles / crypto_instrs,
+                "ref_cpb": ref_cycles / nbytes if nbytes else None,
+                "crypto_cpb": crypto_cycles / nbytes if nbytes else None,
+                "speedup": ref_cycles / crypto_cycles,
+            })
     expected = rc.benchmark_keys(suite, published=True)
     if keys != expected:
         raise ValueError(f"{path}: missing workloads {sorted(expected - keys)}, unexpected {sorted(keys - expected)}")
@@ -80,7 +104,7 @@ def load_suite(path: Path) -> dict:
 
     fingerprint = hashlib.sha256(json.dumps(comparison, sort_keys=True).encode()).hexdigest()
     return {
-        "id": suite, "label": SUITES[suite], "order": list(SUITES).index(suite),
+        "id": suite, "label": SUITES[suite], "kind": kind, "order": list(SUITES).index(suite),
         "comparison_id": fingerprint, "comparison": comparison,
         "simulator_sha256": result["simulator_sha256"],
         "rows": rows, "sizes": sizes,
@@ -150,14 +174,18 @@ def main():
             raise ValueError(f"Expected suites {sorted(expected)}, got {sorted(suites)}")
 
     workloads = [row for suite in suites.values() for row in suite["rows"]]
+    speedup_rows = [row for row in workloads if row.get("speedup") is not None]
     entry = {
         "commit": args.commit, "short_sha": args.commit[:7],
         "commit_msg": args.commit_msg.strip(), "branch": args.branch,
         "timestamp": args.timestamp, "run_url": args.run_url, "suites": suites,
         "summary": {
             "suites": len(suites), "workloads": len(workloads), "passed": len(workloads),
-            "geomean_speedup": math.exp(sum(math.log(row["speedup"]) for row in workloads) / len(workloads)),
-            "max_speedup": max(row["speedup"] for row in workloads),
+            "geomean_speedup": (
+                math.exp(sum(math.log(row["speedup"]) for row in speedup_rows) / len(speedup_rows))
+                if speedup_rows else None
+            ),
+            "max_speedup": max(row["speedup"] for row in speedup_rows) if speedup_rows else None,
         },
     }
     runs = merge_history(read_history(args.prev_history), entry, args.max_runs)

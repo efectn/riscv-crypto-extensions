@@ -87,3 +87,25 @@ test("validated data renders even when the chart dependency is unavailable", asy
   assert.match(byId("detail-tbody").html, /sample/);
   assert.equal(byId("kpi-geomean").textContent, "1.00×");
 });
+
+test("microbenchmark-only run renders CPI, cycles/crypto, and cycle delta cleanly", async () => {
+  const micro = (comparison_id, cycles) => ({
+    label: "Instruction Streams",
+    kind: "microbenchmark",
+    comparison_id,
+    rows: [
+      { id: "xor_chained", name: "xor_chained", crypto_ops: 0, cycles: 5125, instrs: 4610, cpi: 5125 / 4610, cycles_per_crypto: null, status: "PASS" },
+      { id: "aes32esmi_chained", name: "aes32esmi_chained", crypto_ops: 4096, cycles, instrs: 4610, cpi: cycles / 4610, cycles_per_crypto: cycles / 4096, status: "PASS" },
+    ],
+  });
+  const { byId, trend } = await render([
+    run("before", { instructions: micro("m1", 20000) }),
+    run("after", { instructions: micro("m1", 16000) }),
+  ]);
+  assert.equal(byId("kpi-geomean-label").textContent, "Mean CPI");
+  assert.equal(byId("kpi-max-label").textContent, "Best cycles / crypto");
+  assert.equal(byId("kpi-max-sub").textContent, "aes32esmi_chained");
+  assert.match(byId("detail-thead").html, /Cycles \/ crypto/);
+  assert.match(byId("compare-tbody").html, /-20\.00%/);
+  assert.deepEqual(trend(), [25125, 21125]);
+});

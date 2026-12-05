@@ -25,17 +25,17 @@
   <main class="container">
     <section class="kpi-grid" id="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-label">Geometric mean speedup</div>
+        <div class="kpi-label" id="kpi-geomean-label">Geometric mean speedup</div>
         <div class="kpi-value" id="kpi-geomean">—</div>
         <div class="kpi-sub" id="kpi-geomean-sub">Selected scope</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Peak speedup</div>
+        <div class="kpi-label" id="kpi-max-label">Peak speedup</div>
         <div class="kpi-value" id="kpi-max">—</div>
         <div class="kpi-sub" id="kpi-max-sub">—</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Passing workloads</div>
+        <div class="kpi-label" id="kpi-passed-label">Passing workloads</div>
         <div class="kpi-value" id="kpi-passed">—</div>
         <div class="kpi-sub" id="kpi-suites-sub">—</div>
       </div>
@@ -56,8 +56,8 @@
     <section class="charts-grid">
       <div class="panel">
         <div class="panel-header">
-          <h2>Workload speedup</h2>
-          <span class="hint">Reference cycles ÷ crypto cycles</span>
+          <h2 id="speedup-chart-title">Workload speedup</h2>
+          <span class="hint" id="speedup-chart-hint">Reference cycles ÷ crypto cycles</span>
         </div>
         <div class="chart-box">
           <canvas id="speedup-chart"></canvas>
@@ -66,7 +66,7 @@
 
       <div class="panel">
         <div class="panel-header">
-          <h2>Reference and crypto cycles</h2>
+          <h2 id="cycles-chart-title">Reference and crypto cycles</h2>
           <label class="toggle-label">
             <input type="checkbox" id="log-scale-toggle" checked />
             Log scale
@@ -97,7 +97,7 @@
     <section class="panel">
       <div class="panel-header">
         <h2>Run comparison</h2>
-        <span class="hint">Crypto cycles and speedup · Δ uses the nearest comparable run</span>
+        <span class="hint" id="compare-hint">Crypto cycles and speedup · Δ uses the nearest comparable run</span>
       </div>
       <div class="table-wrap">
         <table id="compare-table">
@@ -114,7 +114,7 @@
       </div>
       <div class="table-wrap">
         <table id="detail-table">
-          <thead>
+          <thead id="detail-thead">
             <tr>
               <th>Suite</th>
               <th>Workload</th>

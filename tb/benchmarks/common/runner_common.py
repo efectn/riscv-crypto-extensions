@@ -442,6 +442,42 @@ def export_benchmark(suite, ref_rows, cry_rows, *, elfs=(), input_files=(), conf
     destination.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+def export_microbenchmark(suite, bench_rows, *, elfs=(), input_files=(), configuration):
+    """Write validated single-variant microbenchmark measurements when BENCHMARK_RESULTS is set."""
+    output = os.getenv("BENCHMARK_RESULTS")
+    if not output:
+        return
+    rows = [
+        {"name": r[0], "crypto_ops": r[1], "cycles": r[2], "instrs": r[3]}
+        for r in bench_rows if r[0] != "overhead" and not r[0].endswith("/overhead")
+    ]
+    keys = {(row["name"], row["crypto_ops"]) for row in rows}
+    if len(keys) != len(rows) or keys != benchmark_keys(suite, published=True):
+        raise RuntimeError(f"{suite}: exported microbenchmark set does not match benchmark_cases.json")
+    verilator = os.getenv("BENCHMARK_VERILATOR_VERSION")
+    if not verilator:
+        verilator = run_cmd(["verilator", "--version"]).stdout.strip()
+    payload = {
+        "schema_version": 1,
+        "suite": suite,
+        "kind": "microbenchmark",
+        "comparison": {
+            "compiler": run_cmd([cross_prefix() + "gcc", "--version"]).stdout.splitlines()[0],
+            "verilator": verilator,
+            "configuration": configuration,
+            "workload_inputs": {
+                str(path.relative_to(ROOT)): file_sha256(path)
+                for path in (*input_files, ALGO_COMMON_DIR / "bench.c", ALGO_COMMON_DIR / "bench.h")
+            },
+        },
+        "simulator_sha256": file_sha256(SIM),
+        "rows": rows,
+        "sizes": [{"label": elf.parent.name, **elf_sections(elf)} for elf in elfs],
+    }
+    destination = Path(output)
+    destination.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def ensure_tf_psa_generated(gen_dir: Path, mbedtls_dir: Path, tf_psa_dir: Path):
     """Generate TF-PSA-Crypto driver wrappers and config checks when missing or stale."""
     gen_dir.mkdir(parents=True, exist_ok=True)

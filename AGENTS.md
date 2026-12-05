@@ -43,6 +43,7 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `tb/benchmarks/common/rv32_zkn/` | Shared library-independent RV32 `Zkn` crypto primitives (AES, AES-GCM/CCM, GHASH, SHA-256/512, ChaCha20) |
 | `tb/benchmarks/common/rv32_zks/` | Shared library-independent RV32 `Zks` crypto primitives (SM3, SM4-ECB/CBC/CTR/GCM) |
 | `tb/benchmarks/algorithms/` | Algorithm implementations, vectors, runner, and shared `common/bench.{c,h}` |
+| `tb/benchmarks/instructions/` | RV32 assembly instruction streams and a bare-metal performance harness |
 | `tb/benchmarks/bearssl/crypto/` | Thin BearSSL vtable adapters over `tb/benchmarks/common/rv32_zkn/` |
 | `tb/benchmarks/bearssl/harness/` | BearSSL tests, benchmarks, TLS 1.2 workload, and RSA-1024 fixtures/generator |
 | `tb/benchmarks/mbedtls/config/` | Bare-metal Mbed TLS 4.3 / TF-PSA-Crypto configuration headers |
@@ -118,7 +119,7 @@ Preserve these behaviors when changing controller, datapath, or unit timing:
 | Cocotb tests | GNU Make, Python 3, Cocotb with `cocotb-config`, Verilator, host C++ build tools |
 | Integrated simulator | GNU Make, Verilator, host C++ build tools, initialized CV32E40X submodule |
 | Firmware/benchmarks | Integrated simulator and RV32-capable bare-metal GCC/binutils; benchmark builds also need target libc and libgcc |
-| ACT4 | Integrated simulator, cross toolchain, architecture-test submodule, Sail RISC-V simulator |
+| ACT4 | Integrated simulator, cross toolchain, architecture-test submodule, Sail RISC-V simulator (automatic installation needs GitHub access and `tar`) |
 | BearSSL | Firmware/benchmark tools and initialized BearSSL submodule |
 | Mbed TLS | Firmware/benchmark tools, initialized Mbed TLS recursive submodules (`tf-psa-crypto`, `framework`), and Python 3 |
 | Waveform viewer | GTKWave, optional |
@@ -138,7 +139,7 @@ make help
 
 - Default cross-tool prefix: `riscv64-elf-`; firmware ABI: `-mabi=ilp32`.
 - For another toolchain, **export** `CROSS_COMPILE` so Python runners receive it too: `export CROSS_COMPILE=riscv32-unknown-elf-`. This is an example prefix; the selected toolchain must support the required ISA, intrinsics, and libraries.
-- ACT4 resolves Sail from `SAIL`, then `sail_riscv_sim` on `PATH`, then `build/tools/sail/bin/sail_riscv_sim`. Set `export SAIL=/absolute/path/to/sail_riscv_sim` when needed. The runner does not install Sail.
+- ACT4 uses Sail 0.16. Before building, it resolves `SAIL`, `sail_riscv_sim` on `PATH`, or `build/tools/sail/bin/sail_riscv_sim` in that order. If Sail is missing on Linux x86-64, it downloads and verifies the official release, then installs it under `build/tools/sail`.
 - `VERILATOR_JOBS` controls parallel jobs for `cv32e40x-build`; reduce it on memory-constrained hosts.
 
 ## Firmware and Simulation
@@ -254,7 +255,7 @@ make act4
 ```
 
 - Runner: `tb/integration/act4/run.py`; rebuilds the integrated simulator before testing.
-- Current selection: `tests/rv32i/{Zbkb,Zbkc,Zbkx,Zknd,Zkne,Zknh,Zksed,Zksh}/*.S` in the submodule. Despite Makefile help text, the runner does **not** currently select the M-extension suite.
+- Current selection: `tests/rv32i/{Zbkb,Zbkc,Zbkx,Zknd,Zkne,Zknh,Zksed,Zksh}/*.S` in the submodule.
 - For each test: compile signature ELF, run Sail, process golden signature, compile self-checking ELF, convert to VMEM, execute on RTL.
 - Sail logs must contain `SUCCESS` and `RVCP-SUMMARY: TEST SIGRUN`; RTL logs must contain return status zero and `RVCP-SUMMARY: TEST PASSED`. A nonempty signature is required.
 - Logs/artifacts: `build/act4/<extension>/<test>/`; simulator build log: `build/act4/simulator-build.log`.
@@ -262,6 +263,12 @@ make act4
 - Passing establishes coverage of selected tests at the checked-out revision, not unselected extensions or full certification.
 
 ## Benchmarks and Application Verification
+
+### Instruction stream benchmarks
+
+- Run `make benchmark-instructions` on the integrated model. `tb/benchmarks/instructions/run.py` builds the firmware from plain manual assembly files (`baseline.S`, `back_to_back.S`, `multi_unit.S`, `alu_overlap.S`, `lsu_overlap.S`) and `main.c`, and validates `BENCH` output with `runner_common.py`. The 27 cases (plus `overhead`) cover `xor` baselines, chained/independent streams for representative 1-cycle (`sha256sig0`, `rol`) and 2-cycle (`aes32esmi`, `clmul`) units, grouped/interleaved multi-unit streams (`aes`/`clmul` and `aes`/`sha`), crypto+`add` overlap/feedback schedules, an `aes32esmi` independent-`add` spacing sweep (`gap2`–`gap4`), and LSU (`lw`/`sw`) overlap with `aes32esmi`.
+- Each kernel times 256 iterations with `mcycle` and `minstret`. The harness checks final register values and each kernel's expected retired instruction count, and reports total crypto ops directly to `report_status`. Verify changes to stream shape with cross-toolchain `objdump` and run the target on the integrated model.
+- Artifacts and raw `BENCH` output go under `build/benchmarks/instructions/`. `TRACE=1` adds `waveform.vcd` there. Preserve stream order, inputs, and measurement boundaries for comparisons across core or controller revisions.
 
 ### Algorithm benchmarks
 

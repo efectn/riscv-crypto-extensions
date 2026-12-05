@@ -104,6 +104,7 @@ endif
 
 .PHONY: all test bitmap nist-hash sm3-hash clmul xperm wave list distclean help cv32e40x-build cv32e40x-run
 .PHONY: firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot test-mcuboot benchmark-mcuboot FORCE
+.PHONY: benchmark-instructions
 all: test
 
 test:
@@ -144,6 +145,9 @@ act4:
 
 benchmark-algorithms:
 	python3 tb/benchmarks/algorithms/run.py
+
+benchmark-instructions: cv32e40x-build
+	CROSS_COMPILE="$(CROSS_COMPILE)" TRACE="$(TRACE)" python3 tb/benchmarks/instructions/run.py
 
 test-bearssl: cv32e40x-build
 	python3 tb/benchmarks/bearssl/run.py test
@@ -198,8 +202,9 @@ list:
 	@echo "  make cv32e40x-run VMEM=program.vmem [TRACE=1] [MEM_SIZE=65536] [MAX_CYCLE=1000]"
 	@echo "  make firmware [APP=software/examples/add.c] [CROSS_COMPILE=riscv64-elf-]"
 	@echo "  make firmware-run [APP=path/to/program.c|.S|.s] [MAX_CYCLE=20000]"
-	@echo "  make act4  # run the M and crypto integration tests"
+	@echo "  make act4  # run RV32 scalar crypto integration tests against Sail"
 	@echo "  make benchmark-algorithms  # run the crypto algorithm benchmarks"
+	@echo "  make benchmark-instructions [TRACE=1]  # run the RV32 crypto instruction streams"
 	@echo "  make test-bearssl  # run BearSSL RV32 Zkn functional tests"
 	@echo "  make benchmark-bearssl  # run BearSSL RV32 Zkn benchmarks"
 	@echo "  make benchmark-bearssl-tls  # run BearSSL TLS 1.2 loopback benchmark"
@@ -223,7 +228,7 @@ help: list
 
 # The standalone C++ simulator does not require cocotb.
 ifneq ($(strip $(MAKECMDGOALS)),)
-ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot test-mcuboot benchmark-mcuboot help list,$(MAKECMDGOALS))),)
+ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms benchmark-instructions test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot test-mcuboot benchmark-mcuboot help list,$(MAKECMDGOALS))),)
 SKIP_COCOTB := 1
 endif
 endif

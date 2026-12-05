@@ -111,6 +111,33 @@ class PagesTests(unittest.TestCase):
         self.assertNotIn("raw_log", archived["suites"]["bearssl-tls"])
         self.assertIn("raw_log", first["suites"]["bearssl-tls"])
 
+    def test_microbenchmark_suite_validation_and_derived_metrics(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "instructions.json"
+            payload = {
+                "schema_version": 1,
+                "suite": "instructions",
+                "kind": "microbenchmark",
+                "comparison": {
+                    "compiler": "synthetic gcc", "verilator": "synthetic verilator",
+                    "configuration": ["rv32im", 65536, 10000000],
+                    "workload_inputs": {"main.c": "sha256"},
+                },
+                "simulator_sha256": "sha256",
+                "rows": [
+                    {"name": name, "crypto_ops": ops, "cycles": 10000, "instrs": 4610}
+                    for name, ops in sorted(rc.benchmark_keys("instructions", published=True))
+                ],
+                "sizes": [{"label": "instructions", "text": 100, "rodata": 20, "data": 16, "bss": 16}],
+            }
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            loaded = build_pages.load_suite(path)
+            self.assertEqual(loaded["kind"], "microbenchmark")
+            by_name = {r["name"]: r for r in loaded["rows"]}
+            self.assertIsNone(by_name["xor_chained"]["cycles_per_crypto"])
+            self.assertAlmostEqual(by_name["aes32esmi_chained"]["cycles_per_crypto"], 10000 / 4096)
+            self.assertAlmostEqual(by_name["aes32esmi_chained"]["cpi"], 10000 / 4610)
+
 
 if __name__ == "__main__":
     unittest.main()

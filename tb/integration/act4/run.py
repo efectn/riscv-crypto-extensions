@@ -1,12 +1,17 @@
 
 #!/usr/bin/env python3
 
+import hashlib
 import os
+import platform
 import re
 import runpy
 import shutil
 import subprocess
+import tempfile
+from http.client import HTTPException
 from pathlib import Path
+from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -18,7 +23,50 @@ EXTENSIONS = ("Zbkb", "Zbkc", "Zbkx", "Zknd", "Zkne", "Zknh", "Zksed", "Zksh")
 MAX_CYCLES = 2_000_000
 MEM_SIZE = 0x2000000
 CROSS = os.getenv("CROSS_COMPILE", "riscv64-elf-")
-SAIL = os.getenv("SAIL") or shutil.which("sail_riscv_sim") or str(ROOT / "build/tools/sail/bin/sail_riscv_sim")
+LOCAL_SAIL = ROOT / "build/tools/sail/bin/sail_riscv_sim"
+SAIL_VERSION = "0.16"
+SAIL_ARCHIVE = "sail-riscv-Linux-x86_64.tar.gz"
+SAIL_SHA256 = "f9bb8a32b8f3eddbdf69b3a29d96dff4ba1e77f45877165e0478418367da6bee"
+
+def install_sail():
+    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+        raise SystemExit(
+            "Automatic Sail installation is available only on Linux x86-64. "
+            "Install Sail and set SAIL to its executable."
+        )
+
+    url = f"https://github.com/riscv/sail-riscv/releases/download/{SAIL_VERSION}/{SAIL_ARCHIVE}"
+    install_dir = LOCAL_SAIL.parents[1]
+    print(f"Downloading Sail RISC-V {SAIL_VERSION} for Linux x86-64...", flush=True)
+    try:
+        install_dir.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=install_dir.parent, prefix="sail-") as temp:
+            archive = Path(temp) / SAIL_ARCHIVE
+            with urlopen(url, timeout=60) as response, archive.open("wb") as output:
+                shutil.copyfileobj(response, output)
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != SAIL_SHA256:
+                raise ValueError("release archive checksum mismatch")
+
+            staged = Path(temp) / "install"
+            staged.mkdir()
+            subprocess.run(
+                ["tar", "-xzf", archive, "-C", staged, "--strip-components=1"],
+                check=True,
+            )
+            if not shutil.which(staged / "bin/sail_riscv_sim"):
+                raise ValueError("release archive did not contain an executable sail_riscv_sim")
+            try:
+                staged.rename(install_dir)
+            except OSError:
+                if not shutil.which(LOCAL_SAIL):
+                    raise
+    except (OSError, HTTPException, subprocess.SubprocessError, ValueError) as exc:
+        raise SystemExit(
+            f"Could not install Sail {SAIL_VERSION}: {exc}\n"
+            "Set SAIL to an existing executable or retry with GitHub access."
+        ) from None
+
+    return LOCAL_SAIL
 
 def run(command, log, expected=(), timeout=120):
     with log.open("w") as output:
@@ -49,7 +97,7 @@ def compile_test(test, output, defines, log):
         *defines, str(test), "-o", output,
     ], log)
 
-def run_test(test, process_signature):
+def run_test(test, process_signature, sail):
     dest = WORK / test.parent.name / test.stem
     dest.mkdir(parents=True, exist_ok=True)
 
@@ -66,7 +114,7 @@ def run_test(test, process_signature):
 
     signature.unlink(missing_ok=True)
     run([
-        SAIL, "--config", CONFIG / "sail.json",
+        sail, "--config", CONFIG / "sail.json",
         "--test-signature", signature, "--signature-granularity", "4",
         "--inst-limit", MAX_CYCLES, sig_elf,
     ], dest / "sail.log", ("SUCCESS", "RVCP-SUMMARY: TEST SIGRUN"))
@@ -102,6 +150,15 @@ def main():
     if not tests:
         raise SystemExit("No tests found; initialize the ACT4 submodule")
 
+    sail_override = os.getenv("SAIL")
+    if sail_override:
+        sail = shutil.which(sail_override)
+        if sail is None:
+            raise SystemExit(f"SAIL={sail_override!r} does not point to an executable.")
+    else:
+        sail = shutil.which("sail_riscv_sim") or shutil.which(LOCAL_SAIL) or install_sail()
+    sail = Path(sail).absolute()
+
     WORK.mkdir(parents=True, exist_ok=True)
     print("Building CV32E40X + crypto simulator...", flush=True)
     run(["make", "cv32e40x-build"], WORK / "simulator-build.log", timeout=600)
@@ -113,7 +170,7 @@ def main():
     failed = 0
     for test in tests:
         try:
-            run_test(test, process_signature)
+            run_test(test, process_signature, sail)
             print(f"PASS {test.stem}", flush=True)
         except (subprocess.SubprocessError, OSError, RuntimeError, ValueError) as exc:
             failed += 1

@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - all
+          - instructions
           - algorithms
           - bearssl
           - mbedtls
@@ -52,6 +53,15 @@ jobs:
           import json, os
 
           all_jobs = [
+              {
+                  "id": "instructions",
+                  "group": "instructions",
+                  "submodules": "",
+                  "recursive": "false",
+                  "python_extras": "",
+                  "cache_path": "",
+                  "cmd": "python3 tb/benchmarks/instructions/run.py",
+              },
               {
                   "id": "algorithms",
                   "group": "algorithms",

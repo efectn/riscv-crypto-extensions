@@ -67,11 +67,10 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
         - [ ] Check https://github.com/riscv/riscv-crypto/blob/main/tests/compliance/test-plan-scalar.adoc plan and implement the tests for crypto co-processor
         - [x] Derive crypto tests from https://github.com/riscv/riscv-arch-test/tree/act4/tests/rv32i and run Verilator model aganist the golden-reference Spike simulator
         - [x] Implement cryptology algorithms in C using crypto instructions and run aganist test vectors
-    - [ ] Benchmarking
-        - [ ] Instruction level benchmarks for each crypto instruction
-            - [ ] Measure single-instruction latency and throughput for each crypto instruction
-            - [ ] Benchmark them with chained and (in)dependent instructions
-            - [ ] Some benchmarks to demostrate XIF, contreoller and datapath performance maybe?
+    - [x] Benchmarking
+        - [x] [Instruction stream benchmarks](tb/benchmarks/README.md#instruction-stream-benchmarks) with `make benchmark-instructions`
+            - [x] Measure chained and independent CPI and cycles per crypto instruction for all 34 implemented RV32 crypto instructions
+            - [x] Compare grouped and interleaved AES/CLMUL, vary native add scheduling for AES and ROL, and measure an AES/add feedback chain
         - [x] Add algorithm benchmarks from https://github.com/riscv/riscv-crypto/tree/main/benchmarks
         - [x] Real-world benchmarks
             - [x] MBed TLS

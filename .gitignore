@@ -14,3 +14,5 @@ sim/*.log
 .vscode/
 
 *__pycache__*
+
+pyrightconfig.json
