@@ -371,6 +371,9 @@ jobs:
           name: github-pages-${{ github.run_attempt }}
           path: build/pages-site
 
+      - name: Wait for Pages artifact availability
+        run: sleep 30
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
