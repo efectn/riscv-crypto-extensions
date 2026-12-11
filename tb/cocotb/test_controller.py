@@ -450,7 +450,7 @@ async def test_controller_issue_while_running(dut):
         dut.issue_rd_i.value = new_rd
         dut.commit_valid_i.value = 0
         dut.result_valid_i.value = result_valid
-        dut.result_ready_i.value = 0
+        dut.result_ready_i.value = 1 - result_valid
         await Timer(1, unit="ns")
 
         assert dut.issue_ready_o.value == 0
@@ -470,23 +470,29 @@ async def test_controller_issue_while_running(dut):
         assert dut.issue_id_q.value == 5
         assert dut.result_rd_q.value == 10
 
-    # Consume the result while another issue is still pending
+    # Accept the pending issue on the same edge that consumes the result
     await FallingEdge(dut.clk_i)
     dut.result_ready_i.value = 1
     await Timer(1, unit="ns")
 
     assert dut.result_valid_o.value == 1
     assert dut.consumer_ready_o.value == 1
-    assert dut.issue_ready_o.value == 0
-    assert dut.issue_accept_o.value == 0
-    assert dut.load_instruction_o.value == 0
-    assert dut.state_d.value == States.IDLE.value
+    assert dut.result_rd_o.value == 10
+    assert dut.issue_ready_o.value == 1
+    assert dut.issue_accept_o.value == 1
+    assert dut.issue_writeback_o.value == 1
+    assert dut.load_instruction_o.value == 1
+    assert dut.start_unit_o.value == 0
+    assert dut.state_d.value == States.WAIT_COMMIT.value
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
 
-    assert dut.state_q.value == States.IDLE.value
-    assert dut.issue_ready_o.value == 1
+    assert dut.state_q.value == States.WAIT_COMMIT.value
+    assert dut.issue_ready_o.value == 0
+    assert dut.result_valid_o.value == 0
+    assert dut.issue_id_q.value == 7
+    assert dut.result_rd_q.value == 21
 
 
 @cocotb.test()

@@ -80,6 +80,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         end
     end
 
+    // retiring result belongs to the stored unit even when dispatch uses the bypass, so we use unit_mux_q for ready_i inputs of units.
     // result MUX
     always_comb begin
         result_o = 32'd0;
@@ -107,7 +108,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_mux),
         .aux_i(aux_mux),
         .valid_o(unit_valids[0]),
-        .ready_i(consumer_ready_i & unit_sel_mux[0] & unit_valids[0]),
+        .ready_i(consumer_ready_i & unit_sel_q[0] & unit_valids[0]),
         .result_o(unit_results[0])
     );
 
@@ -124,7 +125,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_mux),
         .aux_i(aux_mux),
         .valid_o(unit_valids[1]),
-        .ready_i(consumer_ready_i & unit_sel_mux[1] & unit_valids[1]),
+        .ready_i(consumer_ready_i & unit_sel_q[1] & unit_valids[1]),
         .result_o(unit_results[1])
     );
 
@@ -141,7 +142,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_mux),
         .aux_i(aux_mux),
         .valid_o(unit_valids[2]),
-        .ready_i(consumer_ready_i & unit_sel_mux[2] & unit_valids[2]),
+        .ready_i(consumer_ready_i & unit_sel_q[2] & unit_valids[2]),
         .result_o(unit_results[2])
     );
 
@@ -158,7 +159,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_mux),
         .aux_i(aux_mux),
         .valid_o(unit_valids[3]),
-        .ready_i(consumer_ready_i & unit_sel_mux[3] & unit_valids[3]),
+        .ready_i(consumer_ready_i & unit_sel_q[3] & unit_valids[3]),
         .result_o(unit_results[3])
     );
 
@@ -175,7 +176,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_mux),
         .aux_i(aux_mux),
         .valid_o(unit_valids[4]),
-        .ready_i(consumer_ready_i & unit_sel_mux[4] & unit_valids[4]),
+        .ready_i(consumer_ready_i & unit_sel_q[4] & unit_valids[4]),
         .result_o(unit_results[4])
     );
 
@@ -192,7 +193,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_mux),
         .aux_i(aux_mux),
         .valid_o(unit_valids[5]),
-        .ready_i(consumer_ready_i & unit_sel_mux[5] & unit_valids[5]),
+        .ready_i(consumer_ready_i & unit_sel_q[5] & unit_valids[5]),
         .result_o(unit_results[5])
     );
 
@@ -209,7 +210,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_mux),
         .aux_i(aux_mux),
         .valid_o(unit_valids[6]),
-        .ready_i(consumer_ready_i & unit_sel_mux[6] & unit_valids[6]),
+        .ready_i(consumer_ready_i & unit_sel_q[6] & unit_valids[6]),
         .result_o(unit_results[6])
     );
 

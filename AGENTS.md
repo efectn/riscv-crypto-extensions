@@ -84,7 +84,7 @@ All instructions are decoded in `rtl/crypto_decoder.sv`.
 
 - `rtl/cv32e40x_top.sv` instantiates `cv32e40x_core` with `M_EXT=M`, `A_EXT=A_NONE`, `B_EXT=B_NONE`, `X_EXT=1`, and `NUM_MHPMCOUNTERS=1`; boot address is `0x100`, initial trap-vector address is `0x0`.
 - The controller has `CONTROLLER_IDLE`, `CONTROLLER_WAIT_COMMIT`, and `CONTROLLER_RUN` states. A legal issue can move directly from IDLE to RUN when its matching commit arrives in the same cycle.
-- **Only one crypto instruction may be outstanding.** `issue_ready_o = (state_q == CONTROLLER_IDLE) && rst_ni`. Do not introduce overlapping issue/dispatch without updating control, storage, and verification together.
+- **Only one crypto instruction may be outstanding.** With reset released, issue is ready in IDLE or in RUN when the current result transfers. The controller can replace the retiring instruction on that edge, skipping the IDLE cycle.
 - AES and CLMUL use `IDLE`, `STAGE0`, and `STAGE1`, with two computation stages. This does not mean the integrated instruction takes two cycles: commit timing, dispatch, result transfer, and controller turnaround also affect latency and throughput.
 
 ### CV-X-IF and unit handshakes
@@ -94,10 +94,10 @@ Preserve these behaviors when changing controller, datapath, or unit timing:
 - Accept issue only through the issue valid/ready handshake and legal decode. Unsupported encodings must not dispatch a unit or produce a writeback.
 - Preserve operands, operation, auxiliary bits, destination register, and instruction ID for an accepted instruction until its result is consumed or it is killed before execution.
 - A matching non-killed commit authorizes execution. Handle same-cycle issue/commit and delayed commit; commits with another ID must not start or discard the waiting instruction.
-- A matching `commit_kill_i` in IDLE with issue, or while waiting for commit, discards the instruction without execution or result. RUN does not implement late cancellation; do not assume kill after dispatch is supported.
-- Same-cycle issue/commit uses the input operand bypass (`operands_from_inputs`); delayed commit uses stored operands. Verify both paths after changing muxing or register enables.
+- A matching `commit_kill_i` with a new issue in IDLE or on a result transfer, or while waiting for commit, discards that instruction without execution or result. RUN does not implement late cancellation for the executing instruction.
+- Same-cycle issue/commit uses the input operand bypass (`operands_from_inputs`); delayed commit uses stored operands. Result selection and consumption use the stored unit even when a new instruction dispatches through the bypass on the result transfer edge.
 - Unit requests transfer on `valid_i && ready_o`; unit results transfer on `valid_o && ready_i`. XIF results transfer on `result_valid_o && result_ready_i`.
-- While a valid result is stalled, keep data, destination register, ID, and write-enable stable. Do not overwrite the result, drop valid early, or accept another coprocessor instruction while busy.
+- While a valid result is stalled, keep data, destination register, ID, and write-enable stable. A new issue can transfer only in IDLE or on the edge consuming the old result.
 - Active-low reset must clear pending work and result validity. A result from before reset must not appear afterward.
 - Decoder unit selection is an enum index converted to one-hot by the coprocessor. Keep enum ordering and datapath indices consistent; illegal decode selects no unit.
 - `rori` takes its shift amount from the encoded `rs2` field, not the register operand. AES32/SM4 use `aux[1:0]` for byte selection; rotation amounts require five bits.

@@ -125,7 +125,7 @@ async def test_coprocessor_xperm_same_cycle(dut):
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 1
     assert dut.result_we_o.value == 1
     assert dut.result_id_o.value == 3
@@ -181,7 +181,7 @@ async def test_coprocessor_clmul_same_cycle(dut):
     # CLMUL second calculation stage produces result
     await RisingEdge(dut.clk_i)  # STAGE1 -> IDLE
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 1
     assert dut.result_we_o.value == 1
     assert dut.result_id_o.value == 4
@@ -341,24 +341,27 @@ async def test_coprocessor_busy_issue_and_backpressure(dut):
         assert dut.result_rd_o.value == 17
         assert dut.result_data_o.value == 0x062587A0
 
-    # Consume the first result, while the second issue is still being requested
+    # Consume CLMUL and accept the uncommitted XPERM on the same edge
     await FallingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
     dut.result_ready_i.value = 1
-    assert dut.issue_ready_o.value == 0
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 1
-    assert dut.result_valid_o.value == 0
-
-    # The pending XPERM request is accepted on the next edge
-    await FallingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    dut.commit_valid_i.value = 1
-    dut.commit_id_i.value = 10
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
     assert dut.issue_accept_o.value == 1
+    assert dut.result_id_o.value == 9
+    assert dut.result_rd_o.value == 17
+    assert dut.result_data_o.value == 0x062587A0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.issue_ready_o.value == 0
+    assert dut.result_valid_o.value == 0
+
+    # Commit XPERM using the operands stored at issue
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.issue_rs1_i.value = 0
+    dut.issue_rs2_i.value = 0
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 10
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
@@ -410,16 +413,14 @@ async def test_coprocessor_two_sequential_instructions(dut):
     dut.commit_valid_i.value = 1
     dut.commit_id_i.value = 2
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
-    assert dut.issue_accept_o.value == 0
-
-    # First result is consumed; the second issue cannot be accepted at this edge
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
-    assert dut.result_valid_o.value == 0
+    assert dut.issue_accept_o.value == 1
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 1
+    assert dut.result_rd_o.value == 20
+    assert dut.result_data_o.value == 0x01234567
 
-    # Second issue is accepted on the next rising edge
+    # Retire XPERM4 and dispatch CLMUL on the same edge
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 0
@@ -470,17 +471,7 @@ async def test_coprocessor_two_sequential_same_unit(dut):
     assert dut.result_rd_o.value == 22
     assert dut.result_data_o.value == 0x01234567
 
-    # Consume first result
-    await FallingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    dut.issue_valid_i.value = 0
-    dut.commit_valid_i.value = 0
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 1
-    assert dut.result_valid_o.value == 0
-
-    # Second XPERM4 must use the new operands and metadata
+    # Retire the first XPERM4 while dispatching the second to the same unit
     await FallingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     dut.issue_valid_i.value = 1
@@ -493,9 +484,13 @@ async def test_coprocessor_two_sequential_same_unit(dut):
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
     assert dut.issue_accept_o.value == 1
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 11
+    assert dut.result_rd_o.value == 22
+    assert dut.result_data_o.value == 0x01234567
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 1
     assert dut.result_id_o.value == 12
     assert dut.result_rd_o.value == 23

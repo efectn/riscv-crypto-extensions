@@ -108,9 +108,25 @@ module crypto_controller import cv32e40x_pkg::*; import rv32_crypto_pkg::*; #(
                 result_rd_o = result_rd_q;
                 result_we_o = 1'b1;
 
-                // todo: also accept new instruction in the future to reduce 1 cycle latency between 2 crypto instructions
                 if (result_valid_i && result_ready_i) begin // hadnshare: result_valid_o && result_ready_i
                     state_d = CONTROLLER_IDLE;
+
+                    if (issue_valid_i && !decoder_illegal_i) begin
+                        if (commit_valid_i && !commit_kill_i && commit_id_i == issue_id_i) begin
+                            state_d = CONTROLLER_RUN;
+                            start_unit_o = 1'b1;
+                            operands_from_inputs_o = 1'b1;
+                            load_instruction_o = 1'b1;
+                        end else if (commit_valid_i && commit_kill_i && commit_id_i == issue_id_i) begin
+                            state_d = CONTROLLER_IDLE;
+                        end else begin
+                            load_instruction_o = 1'b1;
+                            state_d = CONTROLLER_WAIT_COMMIT;
+                        end
+
+                        issue_accept_o = 1'b1;
+                        issue_writeback_o = 1'b1;
+                    end
                 end
             end
 
@@ -120,5 +136,6 @@ module crypto_controller import cv32e40x_pkg::*; import rv32_crypto_pkg::*; #(
         endcase
     end
 
-    assign issue_ready_o = (state_q == CONTROLLER_IDLE) && rst_ni;
+    // The controller is ready to accept a new issue when it is either IDLE or RUN and the result is valid and ready to be consumed.
+    assign issue_ready_o = rst_ni && ((state_q == CONTROLLER_IDLE) || ((state_q == CONTROLLER_RUN) && result_valid_i && result_ready_i));
 endmodule

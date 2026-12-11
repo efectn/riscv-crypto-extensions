@@ -91,10 +91,16 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
                 - [x] wolfBoot
             - [x] BearSSL
             - [x] MCUboot
+- [ ] Performance Optimizations
+    - [ ] Improve controller and datapath to support multiple outstanding instructions by adding FIFO, scoreboard etc.
+    - [ ] Allow non-speculative execution of crypto instructions to reduce latency and improve throughput
+    - [x] Remove one-cycle IDLE bubble when new instruction can be issued while the other one is being retired
 - [ ] FPGA synthesis and implementation
     - [ ] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
     - [ ] Perhaps convert SBOXes to BRAMs to reduce area
-    - [ ] Add Zkr unit and implement it in FPGA using ring oscillator and other primitives
+
+## Future Todo:
+
 - [ ] CVA6 core support
     - [ ] Add support for CVA6 core as RV32 and test it with sim_model
     - [ ] Check 64 bits configuration
@@ -102,3 +108,4 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
         - [ ] Add support for 64 bits crypto instructions
     - [ ] Improve controller to support multiple outstanding instructions by adding FIFO, scoreboard etc.
     - [ ] Check CVA6 FPGA synthesis for both RV32 and RV64 configurations
+- [ ] Add Zkr unit and implement it in FPGA using ring oscillator and other primitives
