@@ -25,6 +25,7 @@ SUITES = {
     "wolfboot-bench": "wolfBoot Secure Boot",
     "mcuboot-bench": "MCUboot Secure Boot",
     "instructions": "Instruction Streams",
+    "synthesis": "FPGA Synthesis",
 }
 
 
@@ -33,23 +34,40 @@ def load_suite(path: Path) -> dict:
     suite = path.stem
     if result.get("schema_version") != 1 or result.get("suite") != suite or suite not in SUITES:
         raise ValueError(f"{path}: invalid benchmark artifact version or suite")
+    kind = result.get("kind", "comparison")
+    if kind not in ("comparison", "microbenchmark", "synthesis"):
+        raise ValueError(f"{path}: invalid benchmark kind {kind!r}")
+
     comparison = result.get("comparison")
+    req_meta = ("yosys", "sv2v", "target") if kind == "synthesis" else ("compiler", "verilator")
     if (not isinstance(comparison, dict)
-            or not all(isinstance(comparison.get(key), str) and comparison[key]
-                       for key in ("compiler", "verilator"))
+            or not all(isinstance(comparison.get(key), str) and comparison[key] for key in req_meta)
             or not isinstance(comparison.get("configuration"), list)
             or not comparison["configuration"]
             or not isinstance(comparison.get("workload_inputs"), dict)
             or not comparison["workload_inputs"]):
         raise ValueError(f"{path}: missing comparison metadata")
 
-    kind = result.get("kind", "comparison")
-    if kind not in ("comparison", "microbenchmark"):
-        raise ValueError(f"{path}: invalid benchmark kind {kind!r}")
-
     rows = []
     keys = set()
-    if kind == "microbenchmark":
+    if kind == "synthesis":
+        int_fields = ("luts", "ffs", "muxes", "carries", "depth")
+        flt_fields = ("delay_ns", "fmax_mhz")
+        for raw in result["rows"]:
+            if set(raw) != {"name", *int_fields, *flt_fields}:
+                raise ValueError(f"{path}: unexpected synthesis row fields")
+            name = raw["name"]
+            if not isinstance(name, str) or not name or name in keys:
+                raise ValueError(f"{path}: invalid or duplicate module {name!r}")
+            keys.add(name)
+            if any(type(raw[f]) is not int or raw[f] < 0 for f in int_fields):
+                raise ValueError(f"{path}: invalid resource counts for {name}")
+            if any(raw[f] is not None and (not isinstance(raw[f], (int, float)) or raw[f] <= 0) for f in flt_fields):
+                raise ValueError(f"{path}: invalid timing for {name}")
+            rows.append({**raw, "id": name, "target": comparison["target"], "status": "PASS"})
+        if not rows:
+            raise ValueError(f"{path}: empty synthesis rows")
+    elif kind == "microbenchmark":
         for raw in result["rows"]:
             if set(raw) != {"name", "crypto_ops", "cycles", "instrs"}:
                 raise ValueError(f"{path}: unexpected benchmark row fields")
@@ -91,12 +109,13 @@ def load_suite(path: Path) -> dict:
                 "crypto_cpb": crypto_cycles / nbytes if nbytes else None,
                 "speedup": ref_cycles / crypto_cycles,
             })
-    expected = rc.benchmark_keys(suite, published=True)
-    if keys != expected:
-        raise ValueError(f"{path}: missing workloads {sorted(expected - keys)}, unexpected {sorted(keys - expected)}")
+    if kind != "synthesis":
+        expected = rc.benchmark_keys(suite, published=True)
+        if keys != expected:
+            raise ValueError(f"{path}: missing workloads {sorted(expected - keys)}, unexpected {sorted(keys - expected)}")
 
     sizes = []
-    for size in result["sizes"]:
+    for size in result.get("sizes", []):
         sections = {name: size[name] for name in ("text", "rodata", "data", "bss")}
         if any(type(value) is not int or value < 0 for value in sections.values()):
             raise ValueError(f"{path}: invalid ELF size for {size['label']}")
@@ -106,7 +125,7 @@ def load_suite(path: Path) -> dict:
     return {
         "id": suite, "label": SUITES[suite], "kind": kind, "order": list(SUITES).index(suite),
         "comparison_id": fingerprint, "comparison": comparison,
-        "simulator_sha256": result["simulator_sha256"],
+        "simulator_sha256": result.get("simulator_sha256", ""),
         "rows": rows, "sizes": sizes,
     }
 

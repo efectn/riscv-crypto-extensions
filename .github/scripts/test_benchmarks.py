@@ -138,6 +138,29 @@ class PagesTests(unittest.TestCase):
             self.assertAlmostEqual(by_name["aes32esmi_chained"]["cycles_per_crypto"], 10000 / 4096)
             self.assertAlmostEqual(by_name["aes32esmi_chained"]["cpi"], 10000 / 4610)
 
+    def test_synthesis_suite_validation(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "synthesis.json"
+            payload = {
+                "schema_version": 1,
+                "suite": "synthesis",
+                "kind": "synthesis",
+                "comparison": {
+                    "yosys": "Yosys 0.66", "sv2v": "sv2v v0.0.12", "target": "gowin",
+                    "configuration": ["gowin"], "workload_inputs": {"run_yosys.py": "sha256"},
+                },
+                "rows": [
+                    {"name": "aes_crypto_unit", "luts": 710, "ffs": 80, "muxes": 240, "carries": 2,
+                     "depth": 12, "delay_ns": 12.489, "fmax_mhz": 80.1},
+                ],
+                "sizes": [],
+            }
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            loaded = build_pages.load_suite(path)
+            self.assertEqual(loaded["kind"], "synthesis")
+            self.assertEqual(loaded["rows"][0]["target"], "gowin")
+            self.assertEqual(loaded["rows"][0]["id"], "aes_crypto_unit")
+
 
 if __name__ == "__main__":
     unittest.main()

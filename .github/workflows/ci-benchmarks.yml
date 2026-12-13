@@ -17,6 +17,7 @@ on:
           - wolfssl
           - wolfboot
           - mcuboot
+          - synthesis
       publish_pages:
         description: "Publish updated benchmark dashboard to GitHub Pages"
         required: false
@@ -202,6 +203,7 @@ jobs:
   benchmarks:
     name: Benchmark (${{ matrix.id }})
     needs: build-simulator
+    if: inputs.suite != 'synthesis'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -279,10 +281,62 @@ jobs:
             build/ci-logs/${{ matrix.id }}.json
           retention-days: 30
 
+  synthesis:
+    name: FPGA Synthesis (Yosys)
+    if: inputs.suite == 'all' || inputs.suite == 'synthesis'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init CV32E40X package header
+        run: git submodule update --init --depth 1 rtl/cv32e40x
+
+      - name: Restore cached OSS CAD Suite (Yosys)
+        id: cache-yosys
+        uses: actions/cache@v4
+        with:
+          path: ~/oss-cad-suite
+          key: oss-cad-suite-linux-x64-20261213
+
+      - name: Install Yosys (OSS CAD Suite) and sv2v
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.cache-yosys.outputs.cache-hit }}" != "true" ]; then
+            curl -fsSL https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-13/oss-cad-suite-linux-x64-20261213.tgz -o /tmp/oss-cad-suite.tgz
+            tar -xzf /tmp/oss-cad-suite.tgz -C ~
+            rm -f /tmp/oss-cad-suite.tgz
+          fi
+          echo "$HOME/oss-cad-suite/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://github.com/zachjs/sv2v/releases/download/v0.0.12/sv2v-Linux.zip -o /tmp/sv2v.zip
+          unzip -q /tmp/sv2v.zip -d /tmp/sv2v
+          sudo install -m 0755 /tmp/sv2v/sv2v-Linux/sv2v /usr/local/bin/sv2v
+
+      - name: Run FPGA synthesis (synth-all)
+        run: |
+          set -euo pipefail
+          mkdir -p build/ci-logs
+          export BENCHMARK_RESULTS="build/ci-logs/synthesis.json"
+          make synth-all 2>&1 | tee build/ci-logs/synthesis.log
+          test -s "$BENCHMARK_RESULTS"
+
+      - name: Upload synthesis results and log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-output-synthesis
+          path: |
+            build/ci-logs/synthesis.log
+            build/ci-logs/synthesis.json
+          retention-days: 30
+
   publish-pages:
     name: Build & Deploy GitHub Pages Dashboard
-    needs: [build-simulator, benchmarks]
-    if: inputs.publish_pages != false
+    needs: [build-simulator, benchmarks, synthesis]
+    if: always() && inputs.publish_pages != false && needs.build-simulator.result == 'success' && (needs.benchmarks.result == 'success' || needs.benchmarks.result == 'skipped') && (needs.synthesis.result == 'success' || needs.synthesis.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
@@ -341,17 +395,19 @@ jobs:
           BRANCH_NAME: ${{ github.ref_name }}
           RUN_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           BENCHMARK_MATRIX: ${{ needs.build-simulator.outputs.matrix }}
+          INCLUDE_SYNTH: ${{ needs.synthesis.result == 'success' }}
         run: |
           set -euo pipefail
           commit_msg="$(git log -1 --pretty=%s)"
           timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          expected_matrix="$(python3 -c 'import json, os; m = json.loads(os.environ["BENCHMARK_MATRIX"]); m["include"].extend([{"id": "synthesis"}] if os.environ.get("INCLUDE_SYNTH") == "true" else []); print(json.dumps(m))')"
           prev_arg=()
           if [ -f build/pages-history/history.json ]; then
             prev_arg=(--prev-history build/pages-history/history.json)
           fi
           python3 .github/scripts/build_pages.py \
             --results-dir build/benchmark-results \
-            --expected-matrix "$BENCHMARK_MATRIX" \
+            --expected-matrix "$expected_matrix" \
             --template-dir docs/dashboard \
             --out-dir build/pages-site \
             "${prev_arg[@]}" \

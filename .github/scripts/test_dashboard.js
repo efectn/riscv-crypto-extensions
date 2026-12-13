@@ -109,3 +109,27 @@ test("microbenchmark-only run renders CPI, cycles/crypto, and cycle delta cleanl
   assert.match(byId("compare-tbody").html, /-20\.00%/);
   assert.deepEqual(trend(), [25125, 21125]);
 });
+
+test("synthesis-only run renders Fmax, LUT/FF deltas, and synthesis table", async () => {
+  const synth = (comparison_id, fmax_mhz, luts, ffs) => ({
+    label: "FPGA Synthesis",
+    kind: "synthesis",
+    comparison_id,
+    comparison: { target: "gowin" },
+    rows: [
+      { id: "aes_crypto_unit", name: "aes_crypto_unit", target: "gowin", luts, ffs, muxes: 240, carries: 2, depth: 12, delay_ns: 1000 / fmax_mhz, fmax_mhz },
+    ],
+  });
+  const { byId, trend } = await render([
+    run("before", { synthesis: synth("s1", 80.0, 800, 80) }),
+    run("after", { synthesis: synth("s1", 100.0, 720, 80) }),
+  ]);
+  assert.equal(byId("kpi-geomean-label").textContent, "Mean Est. Fmax");
+  assert.equal(byId("kpi-geomean").textContent, "100.0 MHz");
+  assert.match(byId("compare-thead").html, /Δ Fmax/);
+  assert.match(byId("compare-thead").html, /Δ LUTs/);
+  assert.match(byId("compare-thead").html, /Δ FFs/);
+  assert.match(byId("compare-tbody").html, /delta-good">\+25\.00%/);
+  assert.match(byId("compare-tbody").html, /delta-good">-10\.00%/);
+  assert.deepEqual(trend(), [80.0, 100.0]);
+});

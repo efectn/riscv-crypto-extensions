@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Minimal sv2v + Yosys FPGA synthesis and timing reporter."""
+
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RTL = ROOT / "rtl"
+BUILD = ROOT / "build" / "synth"
+
+TARGETS = {
+    "gowin": ("synth_gowin -top {top} -noiopads", "t:DFF*"),
+    "xc7": ("synth_xilinx -family xc7 -top {top} -noiopad -noclkbuf -flatten -abc9", "t:FD*"),
+    "xcu": ("synth_xilinx -family xcu -top {top} -noiopad -noclkbuf -flatten -abc9", "t:FD*"),
+    "xcup": ("synth_xilinx -family xcup -top {top} -noiopad -noclkbuf -flatten -abc9", "t:FD*"),
+    "ecp5": ("synth_ecp5 -top {top} -noiopad", "t:TRELLIS_FF"),
+    "ice40_hx": ("synth_ice40 -device hx -top {top}", "t:SB_DFF*"),
+    "ice40_up": ("synth_ice40 -device u -top {top}", "t:SB_DFF*"),
+}
+
+UNITS = ["bitmap_unit", "clmul_unit", "xperm_unit", "aes_crypto_unit", "shangmi_crypto_unit", "nist_hash_unit", "shangmi_hash_unit"]
+GROUPS = {
+    "2cycle": ["aes_crypto_unit", "clmul_unit", "shangmi_crypto_unit"],
+    "units": UNITS,
+    "all": UNITS + ["crypto_decoder", "crypto_controller", "crypto_datapath", "crypto_coprocessor"],
+}
+ALIASES = {k: f"crypto_{k}" for k in ("decoder", "controller", "datapath", "coprocessor")}
+IGNORE_CELLS = {"$scopeinfo", "GND", "VCC"}
+
+
+def run_sv2v(out_v: pathlib.Path) -> None:
+    srcs = [
+        RTL / "cv32e40x/rtl/include/cv32e40x_pkg.sv",
+        RTL / "common/rv32_crypto_pkg.sv",
+        RTL / "common/rv32_utils_pkg.sv",
+        *sorted((RTL / "units/misc").glob("*.sv")),
+        *sorted((RTL / "units").glob("*.sv")),
+        *(RTL / f"crypto_{n}.sv" for n in ("decoder", "controller", "datapath", "coprocessor")),
+    ]
+    out_v.parent.mkdir(parents=True, exist_ok=True)
+    if not out_v.exists() or out_v.stat().st_mtime < max(p.stat().st_mtime for p in srcs):
+        subprocess.run(["sv2v", "-w", str(out_v), *map(str, srcs)], check=True)
+
+
+def synth_one(top: str, target: str) -> dict:
+    synth_cmd, ff_excl = TARGETS[target]
+    out_dir = BUILD / target
+    log_path = out_dir / f"{top}.log"
+    stat_path = out_dir / f"{top}.stat.json"
+    cmd = (
+        f"read_verilog crypto.v; {synth_cmd.format(top=top)}; "
+        f"tee -q -o {stat_path.name} stat -json; "
+        f"select -set comb * {ff_excl} %d; ltp @comb; write_verilog -noattr {top}.v"
+    )
+    proc = subprocess.run(["yosys", "-q", "-l", log_path.name, "-p", cmd], cwd=out_dir, capture_output=True, text=True, check=True)
+
+    log = log_path.read_text(encoding="utf-8")
+    combined = f"{log}\n{proc.stdout}\n{proc.stderr}"
+    delays = re.findall(r"(?:ABC:\s+)?[AF]:\s+Del\s*=\s*(\d+(?:\.\d+)?)\.\s+Ar\s*=", combined)
+    delay_ps = float(delays[-1]) if delays else None
+
+    raw_cells = json.loads(stat_path.read_text(encoding="utf-8")).get("design", {}).get("num_cells_by_type", {})
+    cells = {k: int(v) for k, v in raw_cells.items() if k not in IGNORE_CELLS}
+
+    ltp = re.search(r"Longest topological path in \S+ \(length=(\d+)\):\n((?:\s+\d+:.*\n)+)", log)
+    return {
+        "module": top,
+        "delay_ns": delay_ps / 1000 if delay_ps else None,
+        "fmax_mhz": 1e6 / delay_ps if delay_ps else None,
+        "luts": sum(v for k, v in cells.items() if "LUT" in k and "MUX" not in k),
+        "ffs": sum(v for k, v in cells.items() if any(t in k for t in ("DFF", "FD", "TRELLIS_FF"))),
+        "muxes": sum(v for k, v in cells.items() if any(t in k for t in ("MUX", "PFUMX"))),
+        "carries": sum(v for k, v in cells.items() if any(t in k for t in ("CARRY", "ALU", "CCU2"))),
+        "cells": cells,
+        "depth": int(ltp.group(1)) if ltp else 0,
+        "path": [l.strip() for l in ltp.group(2).splitlines()] if ltp else [],
+        "log": log_path.relative_to(ROOT),
+    }
+
+
+def print_report(r: dict, target: str) -> None:
+    timing = f"{r['delay_ns']:.3f} ns -> Est. Fmax: {r['fmax_mhz']:.1f} MHz [ABC9 pre-P&R]" if r["delay_ns"] else "N/A"
+    print(f"\n=== {r['module']} [{target}] ===")
+    print(f"Timing    : {timing}")
+    print(f"Resources : LUT={r['luts']}  FF={r['ffs']}  MUX={r['muxes']}  CARRY/ALU={r['carries']}  Depth={r['depth']}")
+    print("Cells     :", ", ".join(f"{k}:{v}" for k, v in sorted(r["cells"].items())))
+    if r["path"]:
+        print(f"Crit Path : {r['path'][0]}  ==>  {r['path'][-1]}")
+        print("\n".join(f"  {line}" for line in r["path"]))
+    print(f"Log       : {r['log']}")
+
+
+def print_table(rows: list[dict], target: str) -> None:
+    print(f"\nSummary [{target}] (ABC9 pre-P&R estimates)")
+    print(f"{'Module':<22} {'LUTs':>6} {'FFs':>5} {'MUX':>5} {'CARRY':>5} {'Depth':>5} {'Delay(ns)':>10} {'Fmax(MHz)':>10}")
+    print("-" * 75)
+    for r in rows:
+        d = f"{r['delay_ns']:.3f}" if r["delay_ns"] else "N/A"
+        f = f"{r['fmax_mhz']:.1f}" if r["fmax_mhz"] else "N/A"
+        print(f"{r['module']:<22} {r['luts']:>6} {r['ffs']:>5} {r['muxes']:>5} {r['carries']:>5} {r['depth']:>5} {d:>10} {f:>10}")
+
+
+def write_benchmark_json(path: pathlib.Path, target: str, rows: list[dict]) -> None:
+    yosys_v = subprocess.run(["yosys", "-V"], capture_output=True, text=True, check=True).stdout.strip().splitlines()[0]
+    sv2v_v = subprocess.run(["sv2v", "--version"], capture_output=True, text=True, check=True).stdout.strip().splitlines()[0]
+    script_sha = hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
+    payload = {
+        "schema_version": 1,
+        "suite": "synthesis",
+        "kind": "synthesis",
+        "comparison": {
+            "yosys": yosys_v,
+            "sv2v": sv2v_v,
+            "target": target,
+            "configuration": [target],
+            "workload_inputs": {"run_yosys.py": script_sha},
+        },
+        "rows": [
+            {k: r[k] for k in ("name", "luts", "ffs", "muxes", "carries", "depth", "delay_ns", "fmax_mhz")}
+            for r in [{**row, "name": row["module"]} for row in rows]
+        ],
+        "sizes": [],
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="sv2v + Yosys FPGA synthesis & timing report")
+    ap.add_argument("--target", default="gowin", choices=sorted(TARGETS))
+    ap.add_argument("--summary-only", action="store_true")
+    ap.add_argument("--json", type=pathlib.Path, default=None, help="Write benchmark artifact JSON")
+    ap.add_argument("modules", nargs="+")
+    args = ap.parse_args()
+
+    for tool in ("sv2v", "yosys"):
+        if not shutil.which(tool):
+            sys.exit(f"Error: '{tool}' not found on PATH.")
+
+    mods = list(dict.fromkeys(m for arg in args.modules for m in GROUPS.get(arg, [ALIASES.get(arg, arg)])))
+    verilog = BUILD / args.target / "crypto.v"
+    run_sv2v(verilog)
+
+    rows = []
+    for mod in mods:
+        print(f"[yosys:{args.target}] {mod}...", flush=True)
+        row = synth_one(mod, args.target)
+        rows.append(row)
+        if not args.summary_only or len(mods) == 1:
+            print_report(row, args.target)
+
+    if len(rows) > 1:
+        print_table(rows, args.target)
+
+    json_out = args.json or (pathlib.Path(os.environ["BENCHMARK_RESULTS"]) if os.environ.get("BENCHMARK_RESULTS") else None)
+    if json_out:
+        write_benchmark_json(json_out, args.target, rows)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

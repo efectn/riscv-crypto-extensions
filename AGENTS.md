@@ -60,7 +60,8 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `tb/benchmarks/mcuboot/harness/` | `imgtool.py` fixture generator (`gen_mcuboot_images.py`), security/rollback/power-fail tests (`test_mcuboot.c`), and end-to-end `boot_go`/crypto-phase benchmarks (`bench_mcuboot.c`) |
 | `.github/` | GitHub Actions composite environment setup (`setup-rv32-env`), test (`ci-tests.yml`) and benchmark (`ci-benchmarks.yml`) workflows, and CI/Pages scripts (`.github/scripts/`) |
 | `docs/dashboard/` | Static HTML/JS template for the GitHub Pages benchmark dashboard |
-| `Makefile` | Test, simulator, firmware, compliance, and benchmark entry points |
+| `synth/run_yosys.py` | Compact `sv2v` + Yosys FPGA synthesis and timing report runner |
+| `Makefile` | Test, simulator, firmware, compliance, synthesis, and benchmark entry points |
 
 ## Implemented ISA Extensions
 
@@ -260,6 +261,20 @@ make act4
 - Logs/artifacts: `build/act4/<extension>/<test>/`; simulator build log: `build/act4/simulator-build.log`.
 - Current constants: **33554432** bytes RAM, **2000000** Sail instruction limit and RTL cycle limit. Instructions and cycles are different measurements.
 - Passing establishes coverage of selected tests at the checked-out revision, not unselected extensions or full certification.
+
+### Yosys FPGA synthesis and timing
+
+```sh
+make synth SYNTH_TOP=aes_crypto_unit
+make synth-2cycle
+make synth-units
+make synth-all
+make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=xc7
+```
+
+- Runner: `synth/run_yosys.py`; converts RTL once with `sv2v` into `build/synth/<target>/crypto.v`, runs target-specific Yosys synthesis (`stat`, ABC9 delay/Fmax, and `ltp @comb` excluding technology FFs), and prints formatted reports and summary tables.
+- `FPGA_TARGET` is set at the top of `Makefile` (`gowin`, `xc7`, `xcu`, `xcup`, `ecp5`, `ice40_hx`, `ice40_up`).
+- Artifacts: `build/synth/<target>/` (`crypto.v`, `<module>.log`, `<module>.v`). Setting `BENCHMARK_RESULTS` (or `--json`) also emits a schema v1 `synthesis` artifact consumed by `.github/scripts/build_pages.py` and the `FPGA Synthesis` tab in `docs/dashboard/` (wired into `.github/workflows/ci-benchmarks.yml`).
 
 ## Benchmarks and Application Verification
 
