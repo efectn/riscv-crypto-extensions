@@ -15,7 +15,10 @@
         <p class="subtitle">CV32E40X + CV-X-IF Coprocessor · Zbkb / Zbkc / Zbkx / Zknd / Zkne / Zknh / Zksed / Zksh</p>
       </div>
       <div class="run-meta">
-        <span id="meta-commit" class="commit-id">commit: —</span>
+        <label class="run-picker" for="run-select">
+          <span>commit:</span>
+          <select id="run-select" class="commit-id" aria-label="Select benchmark run"></select>
+        </label>
         <span id="meta-date">updated: —</span>
         <a id="meta-run-link" class="text-link" href="#" target="_blank" rel="noopener" style="display:none;">Actions Run ↗</a>
       </div>
@@ -109,7 +112,7 @@
 
     <section class="panel">
       <div class="panel-header">
-        <h2>Latest run metrics</h2>
+        <h2 id="detail-table-title">Latest run metrics</h2>
         <a id="raw-log-link" class="text-link" href="#" target="_blank" rel="noopener" style="display:none;">Raw Log ↗</a>
       </div>
       <div class="table-wrap">

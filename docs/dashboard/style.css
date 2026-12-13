@@ -72,10 +72,39 @@ a {
 .run-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 16px;
+  align-items: center;
+  gap: 6px 16px;
   color: var(--muted);
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
+}
+
+.run-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.run-picker select {
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+  max-width: min(100%, 360px);
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.run-picker select.is-historical {
+  border-color: var(--accent);
+}
+
+.run-picker select:disabled {
+  cursor: default;
+  opacity: 0.85;
 }
 
 .commit-id,

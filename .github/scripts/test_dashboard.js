@@ -133,3 +133,55 @@ test("synthesis-only run renders Fmax, LUT/FF deltas, and synthesis table", asyn
   assert.match(byId("compare-tbody").html, /delta-good">-10\.00%/);
   assert.deepEqual(trend(), [80.0, 100.0]);
 });
+
+test("selecting an earlier commit re-renders KPIs, trend, comparison, tabs, and links from that run's perspective", async () => {
+  const { byId, trend } = await render([
+    {
+      ...run("c111111", { a: suite("m1", 100) }),
+      timestamp: "2026-12-01T10:00:00Z",
+      commit_msg: "first commit",
+    },
+    {
+      ...run("c222222", { a: suite("m1", 50) }),
+      timestamp: "2026-12-02T10:00:00Z",
+      commit_msg: "second commit",
+      run_url: "https://github.com/example/repo/actions/runs/2",
+    },
+    {
+      ...run("c333333", { a: suite("m1", 25), b: suite("m1", 25) }),
+      timestamp: "2026-12-03T10:00:00Z",
+      commit_msg: "third commit",
+      run_url: "https://github.com/example/repo/actions/runs/3",
+    },
+  ]);
+
+  const runSelect = byId("run-select");
+  assert.equal(runSelect.options.length, 3);
+  assert.equal(runSelect.value, "2");
+  assert.equal(runSelect.disabled, false);
+  assert.equal(byId("kpi-geomean").textContent, "4.00×");
+  assert.equal(byId("detail-table-title").textContent, "Latest run metrics");
+  assert.match(byId("compare-thead").html, /c333333 \(Latest\)/);
+  assert.equal(byId("meta-run-link").style.display, "inline-block");
+  assert.equal(byId("suite-tabs").options.length, 3); // All + a + b
+
+  // Switch to the second commit (index 1)
+  runSelect.value = "1";
+  runSelect.listeners.change();
+  assert.equal(byId("kpi-geomean").textContent, "2.00×");
+  assert.equal(byId("detail-table-title").textContent, "Run metrics (c222222)");
+  assert.match(byId("compare-thead").html, /c222222 \(Selected\)/);
+  assert.doesNotMatch(byId("compare-thead").html, /c333333/);
+  assert.match(byId("compare-tbody").html, /-50\.00%/);
+  assert.deepEqual(trend(), [1, 2]);
+  assert.equal(byId("suite-tabs").options.length, 2); // All + a
+  assert.equal(byId("meta-run-link").href, "https://github.com/example/repo/actions/runs/2");
+
+  // Switch to the first commit (index 0, no run_url)
+  runSelect.value = "0";
+  runSelect.listeners.change();
+  assert.equal(byId("kpi-geomean").textContent, "1.00×");
+  assert.equal(byId("detail-table-title").textContent, "Run metrics (c111111)");
+  assert.deepEqual(trend(), [1]);
+  assert.equal(byId("meta-run-link").style.display, "none");
+});

@@ -1,5 +1,6 @@
 (() => {
   let historyData = null;
+  let selectedRunIndex = -1;
   let activeSuite = "all";
   let searchQuery = "";
   let speedupChart = null;
@@ -101,15 +102,59 @@
     return valid.reduce((acc, v) => acc + v, 0) / valid.length;
   }
 
-  function renderHeader(latest) {
-    document.getElementById("meta-commit").textContent =
-      `commit: ${latest.short_sha}${latest.branch ? ` (${latest.branch})` : ""}`;
-    document.getElementById("meta-date").textContent = `updated: ${fmtDate(latest.timestamp)}`;
+  function getSelectedRun() {
+    if (!historyData?.runs?.length) return null;
+    const idx = selectedRunIndex >= 0 && selectedRunIndex < historyData.runs.length
+      ? selectedRunIndex
+      : historyData.runs.length - 1;
+    return historyData.runs[idx];
+  }
+
+  function isLatestRun() {
+    return Boolean(historyData?.runs?.length) && selectedRunIndex === historyData.runs.length - 1;
+  }
+
+  function formatRunOption(run, index, total) {
+    const sha = run.short_sha || (run.commit ? run.commit.slice(0, 7) : `#${index + 1}`);
+    const parts = [run.branch ? `${sha} (${run.branch})` : sha];
+    if (run.timestamp) parts.push(run.timestamp.slice(0, 10));
+    if (index === total - 1) parts.push("Latest");
+    const msg = (run.commit_msg || "").split("\n")[0].trim();
+    if (msg) {
+      parts.push(msg.length > 36 ? `${msg.slice(0, 35)}…` : msg);
+    }
+    return parts.join(" · ");
+  }
+
+  function populateRunSelector(runs) {
+    const sel = document.getElementById("run-select");
+    sel.innerHTML = "";
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = formatRunOption(runs[i], i, runs.length);
+      if (runs[i].commit_msg) opt.title = runs[i].commit_msg;
+      sel.appendChild(opt);
+    }
+    sel.value = String(selectedRunIndex);
+    sel.disabled = runs.length <= 1;
+  }
+
+  function renderHeader(selected) {
+    const sel = document.getElementById("run-select");
+    if (sel) {
+      sel.value = String(selectedRunIndex);
+      sel.classList?.toggle("is-historical", !isLatestRun());
+      sel.title = selected.commit_msg || "";
+    }
+    document.getElementById("meta-date").textContent = `updated: ${fmtDate(selected.timestamp)}`;
     const link = document.getElementById("meta-run-link");
-    const url = runLink(latest);
+    const url = runLink(selected);
     if (url) {
       link.href = url;
       link.style.display = "inline-block";
+    } else {
+      link.style.display = "none";
     }
   }
 
@@ -203,12 +248,14 @@
       document.getElementById("kpi-passed").textContent = `${passed} / ${latestRows.length}`;
     }
 
+    const viewingLatest = isLatestRun();
     const suiteCount = Object.keys(latest.suites || {}).length;
     document.getElementById("kpi-suites-sub").textContent =
-      `${suiteCount} ${suiteCount === 1 ? "suite" : "suites"} in latest run`;
+      `${suiteCount} ${suiteCount === 1 ? "suite" : "suites"} in ${viewingLatest ? "latest" : "selected"} run`;
     document.getElementById("kpi-history").textContent = fmtInt(Math.min(runs.length, 5));
-    document.getElementById("kpi-history-sub").textContent =
-      runs.length > 5 ? `Of ${runs.length} runs on this branch` : "On this branch";
+    document.getElementById("kpi-history-sub").textContent = viewingLatest
+      ? (runs.length > 5 ? `Of ${runs.length} runs on this branch` : "On this branch")
+      : (runs.length > 5 ? `Of ${runs.length} runs up to ${latest.short_sha}` : `Up to ${latest.short_sha}`);
 
     const rawLink = document.getElementById("raw-log-link");
     const log = latest.suites[activeSuite]?.raw_log;
@@ -516,8 +563,9 @@
       ? "Total cycles and cycles/crypto · Δ uses the nearest comparable run"
       : "Crypto cycles and speedup · Δ uses the nearest comparable run";
 
+    const latestTag = isLatestRun() ? "Latest" : "Selected";
     const commitHeaders = last5.map((r, idx) => {
-      const tag = idx === last5.length - 1 ? "Latest" : `C-${last5.length - 1 - idx}`;
+      const tag = idx === last5.length - 1 ? latestTag : `C-${last5.length - 1 - idx}`;
       const dateStr = (r.timestamp || "").slice(0, 10);
       const label = `${escapeHtml(r.short_sha)} (${tag})`;
       const url = runLink(r);
@@ -589,6 +637,12 @@
   }
 
   function renderDetailAndSizes(latest, rows, kind) {
+    const titleEl = document.getElementById("detail-table-title");
+    if (titleEl) {
+      titleEl.textContent = isLatestRun()
+        ? "Latest run metrics"
+        : `Run metrics (${latest.short_sha})`;
+    }
     const thead = document.getElementById("detail-thead");
     const tbody = document.getElementById("detail-tbody");
     if (kind === "synthesis") {
@@ -692,28 +746,46 @@
   }
 
   function renderAll() {
-    if (!historyData || !historyData.runs?.length) return;
-    const latest = historyData.runs[historyData.runs.length - 1];
-    const runs = historyData.runs.filter((run) => run.branch === latest.branch);
-    const kind = getScopeKind(latest);
-    renderHeader(latest);
-    const rows = getRowsForScope(latest);
+    const selected = getSelectedRun();
+    if (!selected) return;
+    if (activeSuite !== "all" && !selected.suites?.[activeSuite]) {
+      activeSuite = "all";
+      renderTabs(selected);
+    }
+    const runs = historyData.runs
+      .slice(0, selectedRunIndex + 1)
+      .filter((run) => run.branch === selected.branch);
+    const kind = getScopeKind(selected);
+    renderHeader(selected);
+    const rows = getRowsForScope(selected);
     renderKPIs(runs, rows, kind);
     populateTrendSelector(rows, kind);
     renderCompareTable(runs, rows, kind);
-    renderDetailAndSizes(latest, rows, kind);
+    renderDetailAndSizes(selected, rows, kind);
     renderBarCharts(rows, kind);
     renderTrendChart(runs, kind);
   }
 
+  document.getElementById("run-select").addEventListener("change", (e) => {
+    const nextIdx = Number(e?.target?.value ?? document.getElementById("run-select").value);
+    if (!historyData?.runs?.length || !Number.isInteger(nextIdx)) return;
+    if (nextIdx < 0 || nextIdx >= historyData.runs.length) return;
+    selectedRunIndex = nextIdx;
+    const selected = getSelectedRun();
+    if (activeSuite !== "all" && !selected.suites?.[activeSuite]) {
+      activeSuite = "all";
+    }
+    renderTabs(selected);
+    renderAll();
+  });
   document.getElementById("search-input").addEventListener("input", (e) => {
     searchQuery = e.target.value;
     renderAll();
   });
   document.getElementById("log-scale-toggle").addEventListener("change", () => {
-    if (historyData) {
-      const latest = historyData.runs[historyData.runs.length - 1];
-      renderBarCharts(getRowsForScope(latest), getScopeKind(latest));
+    const selected = getSelectedRun();
+    if (selected) {
+      renderBarCharts(getRowsForScope(selected), getScopeKind(selected));
     }
   });
   document.getElementById("trend-workload-select").addEventListener("change", () => {
@@ -730,7 +802,11 @@
     })
     .then((data) => {
       historyData = data;
-      if (data.runs?.length) renderTabs(data.runs[data.runs.length - 1]);
+      if (data.runs?.length) {
+        selectedRunIndex = data.runs.length - 1;
+        populateRunSelector(data.runs);
+        renderTabs(data.runs[selectedRunIndex]);
+      }
       renderAll();
     })
     .catch((err) => {
