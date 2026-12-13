@@ -93,7 +93,7 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
             - [x] MCUboot
 - [ ] Performance Optimizations
     - [ ] Improve controller and datapath to support multiple outstanding instructions by adding FIFO, scoreboard etc.
-    - [ ] Allow non-speculative execution of crypto instructions to reduce latency and improve throughput
+    - [ ] Allow speculative execution of crypto instructions to reduce latency and improve throughput
     - [x] Remove one-cycle IDLE bubble when new instruction can be issued while the other one is being retired
     - [x] Reduce one stage in 2-cycle modules by eliminating extra state and directly calculate first step during IDLE step instead of just loading the operands
 - [ ] FPGA synthesis and implementation
@@ -110,3 +110,5 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
     - [ ] Improve controller to support multiple outstanding instructions by adding FIFO, scoreboard etc.
     - [ ] Check CVA6 FPGA synthesis for both RV32 and RV64 configurations
 - [ ] Add Zkr unit and implement it in FPGA using ring oscillator and other primitives
+- [ ] Let crypto units be opt-in to reduce area and power consumption for applications that do not require them
+- [ ] Research what PQC algorithms can be implemented on top of crypto coprocessor

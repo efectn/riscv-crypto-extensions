@@ -8,24 +8,44 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="topbar-inner">
-      <div>
+      <div class="brand">
         <h1>RV32 Scalar Crypto Benchmarks</h1>
         <p class="subtitle">CV32E40X + CV-X-IF Coprocessor · Zbkb / Zbkc / Zbkx / Zknd / Zkne / Zknh / Zksed / Zksh</p>
       </div>
-      <div class="run-meta">
-        <label class="run-picker" for="run-select">
-          <span>commit:</span>
-          <select id="run-select" class="commit-id" aria-label="Select benchmark run"></select>
-        </label>
-        <span id="meta-date">updated: —</span>
-        <a id="meta-run-link" class="text-link" href="#" target="_blank" rel="noopener" style="display:none;">Actions Run ↗</a>
+      <div class="run-controls">
+        <div class="run-picker-row">
+          <span class="run-picker-label" id="run-select-label">Commit</span>
+          <div class="run-select-wrap" id="run-select-wrap">
+            <div id="run-select" class="run-select-box" role="combobox" tabindex="0" aria-labelledby="run-select-label" aria-haspopup="listbox" aria-expanded="false" aria-controls="run-menu">
+              <span class="run-select-value">
+                <span id="run-trigger-sha" class="commit-id">—</span>
+                <span id="run-trigger-tag" class="run-trigger-tag"></span>
+              </span>
+              <span class="run-chevron" aria-hidden="true"></span>
+            </div>
+            <div id="run-menu" class="run-menu" role="listbox" aria-labelledby="run-select-label" hidden></div>
+          </div>
+        </div>
+        <div class="run-meta">
+          <span id="meta-date">Updated —</span>
+          <a id="meta-run-link" class="text-link" href="#" target="_blank" rel="noopener" style="display:none;">Actions Run ↗</a>
+        </div>
       </div>
     </div>
   </header>
 
-  <main class="container">
+  <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite" style="display:none;">
+    <div class="loading-modal">
+      <div id="loading-status-text" class="loading-title">Loading…</div>
+      <div class="loading-track">
+        <div id="loading-progress" class="loading-progress"></div>
+      </div>
+    </div>
+  </div>
+
+  <main class="container" id="dashboard-main">
     <section class="kpi-grid" id="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label" id="kpi-geomean-label">Geometric mean speedup</div>

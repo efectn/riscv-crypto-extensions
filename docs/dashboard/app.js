@@ -7,6 +7,9 @@
   let cyclesChart = null;
   let trendChart = null;
   let lastTrendMode = null;
+  let renderToken = 0;
+  let runMenuOpen = false;
+  let runOptionItems = [];
 
   const chartColors = { crypto: "#527968", reference: "#858f84" };
 
@@ -114,40 +117,82 @@
     return Boolean(historyData?.runs?.length) && selectedRunIndex === historyData.runs.length - 1;
   }
 
-  function formatRunOption(run, index, total) {
-    const sha = run.short_sha || (run.commit ? run.commit.slice(0, 7) : `#${index + 1}`);
-    const parts = [run.branch ? `${sha} (${run.branch})` : sha];
-    if (run.timestamp) parts.push(run.timestamp.slice(0, 10));
-    if (index === total - 1) parts.push("Latest");
-    const msg = (run.commit_msg || "").split("\n")[0].trim();
-    if (msg) {
-      parts.push(msg.length > 36 ? `${msg.slice(0, 35)}…` : msg);
-    }
-    return parts.join(" · ");
+  function setRunMenuOpen(open) {
+    if (open && (!historyData?.runs || historyData.runs.length <= 1)) return;
+    runMenuOpen = Boolean(open);
+    const box = document.getElementById("run-select");
+    const wrap = document.getElementById("run-select-wrap");
+    const menu = document.getElementById("run-menu");
+    if (box) box.setAttribute?.("aria-expanded", String(runMenuOpen));
+    wrap?.classList?.toggle("is-open", runMenuOpen);
+    if (menu) menu.hidden = !runMenuOpen;
   }
 
   function populateRunSelector(runs) {
-    const sel = document.getElementById("run-select");
-    sel.innerHTML = "";
+    const menu = document.getElementById("run-menu");
+    const wrap = document.getElementById("run-select-wrap");
+    menu.innerHTML = "";
+    runOptionItems = [];
     for (let i = runs.length - 1; i >= 0; i--) {
-      const opt = document.createElement("option");
+      const r = runs[i];
+      const sha = r.short_sha || (r.commit ? r.commit.slice(0, 7) : `#${i + 1}`);
+      const dateStr = (r.timestamp || "").slice(0, 10);
+      const msg = (r.commit_msg || "").split("\n")[0].trim();
+      const opt = document.createElement("button");
+      opt.type = "button";
+      opt.className = `run-option${i === selectedRunIndex ? " active" : ""}`;
+      opt.setAttribute?.("role", "option");
+      opt.setAttribute?.("aria-selected", String(i === selectedRunIndex));
       opt.value = String(i);
-      opt.textContent = formatRunOption(runs[i], i, runs.length);
-      if (runs[i].commit_msg) opt.title = runs[i].commit_msg;
-      sel.appendChild(opt);
+      const badge = i === runs.length - 1 ? `<span class="run-opt-badge">Latest</span>` : "";
+      const msgHtml = msg ? `<span class="run-opt-msg">${escapeHtml(msg)}</span>` : "";
+      opt.innerHTML = `
+        <span class="run-opt-top">
+          <span class="run-opt-sha">${escapeHtml(sha)}</span>
+          ${badge}
+          <span class="run-opt-date">${escapeHtml(dateStr)}</span>
+        </span>
+        ${msgHtml}`;
+      if (r.commit_msg) opt.title = r.commit_msg;
+      opt.addEventListener("click", () => {
+        setRunMenuOpen(false);
+        selectRunByIndex(i);
+      });
+      menu.appendChild(opt);
+      runOptionItems.push({ index: i, el: opt });
     }
-    sel.value = String(selectedRunIndex);
-    sel.disabled = runs.length <= 1;
+    wrap?.classList?.toggle("is-disabled", runs.length <= 1);
+    setRunMenuOpen(false);
+  }
+
+  function setLoading(active, label = "Loading…", progress = 15) {
+    const main = document.getElementById("dashboard-main");
+    const overlay = document.getElementById("loading-overlay");
+    const statusText = document.getElementById("loading-status-text");
+    const progressEl = document.getElementById("loading-progress");
+    if (main) main.ariaBusy = String(active);
+    if (overlay) overlay.style.display = active ? "flex" : "none";
+    if (statusText && active) statusText.textContent = label;
+    if (progressEl && active) progressEl.style.width = `${progress}%`;
   }
 
   function renderHeader(selected) {
-    const sel = document.getElementById("run-select");
-    if (sel) {
-      sel.value = String(selectedRunIndex);
-      sel.classList?.toggle("is-historical", !isLatestRun());
-      sel.title = selected.commit_msg || "";
+    const latest = isLatestRun();
+    const sha = selected.short_sha || (selected.commit ? selected.commit.slice(0, 7) : "—");
+    const box = document.getElementById("run-select");
+    const wrap = document.getElementById("run-select-wrap");
+    const shaEl = document.getElementById("run-trigger-sha");
+    const tagEl = document.getElementById("run-trigger-tag");
+    if (box) box.title = selected.commit_msg || "";
+    if (shaEl) shaEl.textContent = sha;
+    if (tagEl) tagEl.textContent = latest ? "Latest" : (selected.branch || "Historical");
+    wrap?.classList?.toggle("is-historical", !latest);
+    for (const item of runOptionItems) {
+      const active = item.index === selectedRunIndex;
+      item.el.classList?.toggle("active", active);
+      item.el.setAttribute?.("aria-selected", String(active));
     }
-    document.getElementById("meta-date").textContent = `updated: ${fmtDate(selected.timestamp)}`;
+    document.getElementById("meta-date").textContent = `Updated ${fmtDate(selected.timestamp)}`;
     const link = document.getElementById("meta-run-link");
     const url = runLink(selected);
     if (url) {
@@ -745,38 +790,124 @@
     }
   }
 
-  function renderAll() {
-    const selected = getSelectedRun();
-    if (!selected) return;
-    if (activeSuite !== "all" && !selected.suites?.[activeSuite]) {
-      activeSuite = "all";
-      renderTabs(selected);
+  const scheduleNext = (fn) => {
+    if (typeof setTimeout === "function") {
+      setTimeout(fn, 0);
+    } else {
+      requestAnimationFrame(fn);
     }
+  };
+
+  function renderAll({ defer = false, loadingLabel = "Updating…" } = {}) {
+    const selected = getSelectedRun();
+    if (!selected) {
+      setLoading(false);
+      return;
+    }
+    const token = ++renderToken;
+
     const runs = historyData.runs
       .slice(0, selectedRunIndex + 1)
       .filter((run) => run.branch === selected.branch);
     const kind = getScopeKind(selected);
+
+    if (!defer || typeof requestAnimationFrame !== "function") {
+      if (activeSuite !== "all" && !selected.suites?.[activeSuite]) {
+        activeSuite = "all";
+        renderTabs(selected);
+      }
+      renderHeader(selected);
+      const rows = getRowsForScope(selected);
+      renderKPIs(runs, rows, kind);
+      populateTrendSelector(rows, kind);
+      renderCompareTable(runs, rows, kind);
+      renderDetailAndSizes(selected, rows, kind);
+      renderBarCharts(rows, kind);
+      renderTrendChart(runs, kind);
+      setLoading(false);
+      return;
+    }
+
     renderHeader(selected);
-    const rows = getRowsForScope(selected);
-    renderKPIs(runs, rows, kind);
-    populateTrendSelector(rows, kind);
-    renderCompareTable(runs, rows, kind);
-    renderDetailAndSizes(selected, rows, kind);
-    renderBarCharts(rows, kind);
-    renderTrendChart(runs, kind);
+    setLoading(true, loadingLabel, 15);
+    requestAnimationFrame(() => {
+      if (token !== renderToken) return;
+      scheduleNext(() => {
+        if (token !== renderToken) return;
+        if (activeSuite !== "all" && !selected.suites?.[activeSuite]) {
+          activeSuite = "all";
+          renderTabs(selected);
+        }
+        const rows = getRowsForScope(selected);
+        renderKPIs(runs, rows, kind);
+        populateTrendSelector(rows, kind);
+        setLoading(true, loadingLabel, 35);
+        scheduleNext(() => {
+          if (token !== renderToken) return;
+          renderCompareTable(runs, rows, kind);
+          setLoading(true, loadingLabel, 55);
+          scheduleNext(() => {
+            if (token !== renderToken) return;
+            renderDetailAndSizes(selected, rows, kind);
+            setLoading(true, loadingLabel, 75);
+            scheduleNext(() => {
+              if (token !== renderToken) return;
+              renderBarCharts(rows, kind);
+              setLoading(true, loadingLabel, 90);
+              scheduleNext(() => {
+                if (token !== renderToken) return;
+                renderTrendChart(runs, kind);
+                setLoading(true, loadingLabel, 100);
+                setLoading(false);
+              });
+            });
+          });
+        });
+      });
+    });
   }
 
-  document.getElementById("run-select").addEventListener("change", (e) => {
-    const nextIdx = Number(e?.target?.value ?? document.getElementById("run-select").value);
+  function selectRunByIndex(nextIdx) {
     if (!historyData?.runs?.length || !Number.isInteger(nextIdx)) return;
     if (nextIdx < 0 || nextIdx >= historyData.runs.length) return;
+    if (nextIdx === selectedRunIndex) return;
     selectedRunIndex = nextIdx;
     const selected = getSelectedRun();
     if (activeSuite !== "all" && !selected.suites?.[activeSuite]) {
       activeSuite = "all";
     }
     renderTabs(selected);
-    renderAll();
+    const sha = selected.short_sha || `#${nextIdx + 1}`;
+    renderAll({ defer: true, loadingLabel: `Loading ${sha}…` });
+  }
+
+  const runSelectBox = document.getElementById("run-select");
+  if (runSelectBox) {
+    runSelectBox.addEventListener("click", (e) => {
+      e?.stopPropagation?.();
+      setRunMenuOpen(!runMenuOpen);
+    });
+    runSelectBox.addEventListener("keydown", (e) => {
+      if (e?.key === "Enter" || e?.key === " ") {
+        e?.preventDefault?.();
+        setRunMenuOpen(!runMenuOpen);
+      } else if (e?.key === "ArrowDown" && !runMenuOpen) {
+        e?.preventDefault?.();
+        setRunMenuOpen(true);
+      }
+    });
+  }
+  document.addEventListener?.("click", (e) => {
+    if (!runMenuOpen) return;
+    const wrap = document.getElementById("run-select-wrap");
+    if (wrap && !wrap.contains?.(e?.target)) {
+      setRunMenuOpen(false);
+    }
+  });
+  document.addEventListener?.("keydown", (e) => {
+    if (e?.key === "Escape" && runMenuOpen) {
+      setRunMenuOpen(false);
+    }
   });
   document.getElementById("search-input").addEventListener("input", (e) => {
     searchQuery = e.target.value;
@@ -795,6 +926,7 @@
     renderAll();
   });
 
+  setLoading(true, "Loading benchmarks…");
   fetch("data/history.json", { cache: "no-store" })
     .then((res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -807,9 +939,10 @@
         populateRunSelector(data.runs);
         renderTabs(data.runs[selectedRunIndex]);
       }
-      renderAll();
+      renderAll({ defer: true, loadingLabel: "Rendering charts…" });
     })
     .catch((err) => {
+      setLoading(false);
       document.getElementById("kpi-geomean").textContent = "No Data";
       document.getElementById("kpi-geomean-sub").textContent = `Failed to load data/history.json (${err.message})`;
     });

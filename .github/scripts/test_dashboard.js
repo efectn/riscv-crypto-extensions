@@ -155,19 +155,20 @@ test("selecting an earlier commit re-renders KPIs, trend, comparison, tabs, and 
     },
   ]);
 
-  const runSelect = byId("run-select");
-  assert.equal(runSelect.options.length, 3);
-  assert.equal(runSelect.value, "2");
-  assert.equal(runSelect.disabled, false);
+  const runMenu = byId("run-menu");
+  assert.equal(runMenu.options.length, 3);
+  assert.equal(byId("run-trigger-sha").textContent, "c333333");
+  assert.equal(byId("run-trigger-tag").textContent, "Latest");
   assert.equal(byId("kpi-geomean").textContent, "4.00×");
   assert.equal(byId("detail-table-title").textContent, "Latest run metrics");
   assert.match(byId("compare-thead").html, /c333333 \(Latest\)/);
   assert.equal(byId("meta-run-link").style.display, "inline-block");
   assert.equal(byId("suite-tabs").options.length, 3); // All + a + b
 
-  // Switch to the second commit (index 1)
-  runSelect.value = "1";
-  runSelect.listeners.change();
+  // Dropdown options are newest-first: [c333333, c222222, c111111]
+  // Switch to the second commit (index 1 -> options[1])
+  runMenu.options[1].listeners.click();
+  assert.equal(byId("run-trigger-sha").textContent, "c222222");
   assert.equal(byId("kpi-geomean").textContent, "2.00×");
   assert.equal(byId("detail-table-title").textContent, "Run metrics (c222222)");
   assert.match(byId("compare-thead").html, /c222222 \(Selected\)/);
@@ -177,11 +178,52 @@ test("selecting an earlier commit re-renders KPIs, trend, comparison, tabs, and 
   assert.equal(byId("suite-tabs").options.length, 2); // All + a
   assert.equal(byId("meta-run-link").href, "https://github.com/example/repo/actions/runs/2");
 
-  // Switch to the first commit (index 0, no run_url)
-  runSelect.value = "0";
-  runSelect.listeners.change();
+  // Switch to the first commit (index 0 -> options[2], no run_url)
+  runMenu.options[2].listeners.click();
+  assert.equal(byId("run-trigger-sha").textContent, "c111111");
   assert.equal(byId("kpi-geomean").textContent, "1.00×");
   assert.equal(byId("detail-table-title").textContent, "Run metrics (c111111)");
   assert.deepEqual(trend(), [1]);
   assert.equal(byId("meta-run-link").style.display, "none");
+});
+
+test("switching commits shows centered loading bar overlay and defers heavy rendering across frames", async () => {
+  const elements = new Map();
+  const byId = (id) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
+  const frames = [];
+  const document = { getElementById: byId, createElement: () => new Element() };
+  const runs = [
+    run("c111111", { a: suite("m1", 100) }),
+    run("c222222", { a: suite("m1", 50) }),
+  ];
+  const context = {
+    document,
+    requestAnimationFrame: (cb) => frames.push(cb),
+    fetch: async () => ({ ok: true, json: async () => ({ runs }) }),
+  };
+  vm.runInNewContext(script, context);
+  await new Promise((resolve) => setImmediate(resolve));
+  while (frames.length) frames.shift()();
+
+  assert.equal(byId("loading-overlay").style.display, "none");
+  assert.equal(byId("kpi-geomean").textContent, "2.00×");
+
+  // Click older commit (index 0 -> options[1])
+  byId("run-menu").options[1].listeners.click();
+
+  // Immediately after click: full-screen overlay + progress bar are visible before deferred steps run
+  assert.equal(byId("loading-overlay").style.display, "flex");
+  assert.equal(byId("loading-status-text").textContent, "Loading c111111…");
+  assert.equal(byId("loading-progress").style.width, "15%");
+  assert.equal(byId("dashboard-main").ariaBusy, "true");
+
+  while (frames.length) frames.shift()();
+
+  // After deferred steps complete: overlay hides and new KPI is rendered
+  assert.equal(byId("loading-overlay").style.display, "none");
+  assert.equal(byId("dashboard-main").ariaBusy, "false");
+  assert.equal(byId("kpi-geomean").textContent, "1.00×");
 });
