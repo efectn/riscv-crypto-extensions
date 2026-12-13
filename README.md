@@ -95,6 +95,7 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
     - [ ] Improve controller and datapath to support multiple outstanding instructions by adding FIFO, scoreboard etc.
     - [ ] Allow non-speculative execution of crypto instructions to reduce latency and improve throughput
     - [x] Remove one-cycle IDLE bubble when new instruction can be issued while the other one is being retired
+    - [x] Reduce one stage in 2-cycle modules by eliminating extra state and directly calculate first step during IDLE step instead of just loading the operands
 - [ ] FPGA synthesis and implementation
     - [ ] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
     - [ ] Perhaps convert SBOXes to BRAMs to reduce area

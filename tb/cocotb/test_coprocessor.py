@@ -163,22 +163,16 @@ async def test_coprocessor_clmul_same_cycle(dut):
     assert dut.issue_ready_o.value == 1
     assert dut.issue_accept_o.value == 1
 
-    await RisingEdge(dut.clk_i)  # CLMUL: IDLE -> STAGE0
-    await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
-    assert dut.result_valid_o.value == 0
-
-    # CLMUL first calculation stage
-    await FallingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    dut.issue_valid_i.value = 0
-    dut.commit_valid_i.value = 0
-    await RisingEdge(dut.clk_i)  # STAGE0 -> STAGE1
+    await RisingEdge(dut.clk_i)  # CLMUL: IDLE -> STAGE1
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 0
     assert dut.result_valid_o.value == 0
 
     # CLMUL second calculation stage produces result
+    await FallingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 0
     await RisingEdge(dut.clk_i)  # STAGE1 -> IDLE
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
@@ -314,21 +308,17 @@ async def test_coprocessor_busy_issue_and_backpressure(dut):
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 0
-    assert dut.result_valid_o.value == 0
+    assert dut.result_valid_o.value == 1
+    assert dut.result_we_o.value == 1
+    assert dut.result_id_o.value == 9
+    assert dut.result_rd_o.value == 17
+    assert dut.result_data_o.value == 0x062587A0
 
     # Original CLMUL result must be preserved despite the new issue
     await FallingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     dut.commit_valid_i.value = 0
     dut.commit_kill_i.value = 0
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
-    assert dut.result_valid_o.value == 1
-    assert dut.result_we_o.value == 1
-    assert dut.result_id_o.value == 9
-    assert dut.result_rd_o.value == 17
-    assert dut.result_data_o.value == 0x062587A0
 
     # Hold the result for multiple cycles
     for _ in range(3):
@@ -430,10 +420,6 @@ async def test_coprocessor_two_sequential_instructions(dut):
     await Timer(1, unit="ns")
     dut.issue_valid_i.value = 0
     dut.commit_valid_i.value = 0
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.result_valid_o.value == 0
-
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1

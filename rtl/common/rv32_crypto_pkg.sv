@@ -59,9 +59,8 @@ package rv32_crypto_pkg;
     AES32ESMI
   } aes_operand_e;
 
-  typedef enum logic [1:0] {
+  typedef enum logic {
     IDLE,
-    STAGE0,
     STAGE1
   } clmul_fsm_stages_e;
 

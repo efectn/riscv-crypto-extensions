@@ -135,7 +135,6 @@ async def reset_values(dut):
     dut.aux_i.value = 0
     dut.op_q.value = 0
     dut.rs1_q.value = 0
-    dut.rs2_q.value = 0
     dut.state_q.value = 0
     dut.stage0_q.value = 0
     dut.stage0_d.value = 0
@@ -192,17 +191,14 @@ async def aes_crypto_unit_test_aes32dsi(dut):
         
         await Timer(1, unit="ns") # wait 1ns to staiblize
         
-        # IDLE -> STAGE0
+        # IDLE -> STAGE1 (stage 0 executes combinationally on inputs)
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
-        
-        # STAGE0 -> STAGE1
-        await RisingEdge(dut.clk_i)
-        await ReadOnly() # wait for FF writig
         
         await FallingEdge(dut.clk_i)
         dut.valid_i.value = 0 # Deassert valid input after one cycle
                         
+        # STAGE1 -> IDLE
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
 
@@ -259,17 +255,14 @@ async def aes_crypto_unit_test_aes32dsmi(dut):
         
         await Timer(1, unit="ns") # wait 1ns to staiblize
         
-        # IDLE -> STAGE0
+        # IDLE -> STAGE1 (stage 0 executes combinationally on inputs)
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
-        
-        # STAGE0 -> STAGE1
-        await RisingEdge(dut.clk_i)
-        await ReadOnly() # wait for FF writig
         
         await FallingEdge(dut.clk_i)
         dut.valid_i.value = 0 # Deassert valid input after one cycle
                         
+        # STAGE1 -> IDLE
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
 
@@ -326,17 +319,14 @@ async def aes_crypto_unit_test_aes32esi(dut):
         
         await Timer(1, unit="ns") # wait 1ns to staiblize
         
-        # IDLE -> STAGE0
+        # IDLE -> STAGE1 (stage 0 executes combinationally on inputs)
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
-        
-        # STAGE0 -> STAGE1
-        await RisingEdge(dut.clk_i)
-        await ReadOnly() # wait for FF writig
         
         await FallingEdge(dut.clk_i)
         dut.valid_i.value = 0 # Deassert valid input after one cycle
                         
+        # STAGE1 -> IDLE
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
 
@@ -393,17 +383,14 @@ async def aes_crypto_unit_test_aes32esmi(dut):
         
         await Timer(1, unit="ns") # wait 1ns to staiblize
         
-        # IDLE -> STAGE0
+        # IDLE -> STAGE1 (stage 0 executes combinationally on inputs)
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
-        
-        # STAGE0 -> STAGE1
-        await RisingEdge(dut.clk_i)
-        await ReadOnly() # wait for FF writig
         
         await FallingEdge(dut.clk_i)
         dut.valid_i.value = 0 # Deassert valid input after one cycle
                         
+        # STAGE1 -> IDLE
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
 
@@ -462,10 +449,6 @@ async def aes_unit_test_handshake(dut):
     # valid_i = 1, ready_i = 0, able to get new request as ready_o = 1 and pipeline was empty
     await step(1, 0, AESOperands.AES32ESI.value, 0, 0, 0,
                exp_ready=1, exp_valid=0)
-
-    # STAGE0, not able to get new request
-    await step(1, 0, AESOperands.AES32ESMI.value, 0, 0x53, 0,
-               exp_ready=0, exp_valid=0)
 
     # STAGE1, result A becomes valid and new request B is accepted
     await step(1, 0, AESOperands.AES32ESMI.value, 0, 0x53, 0,

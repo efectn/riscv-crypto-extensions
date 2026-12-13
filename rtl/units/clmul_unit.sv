@@ -22,41 +22,34 @@ module clmul_unit #(
   // Buffer some inputs and middle values for FSM logic
   logic op_q;
   logic [31:0] rs1_q;
-  logic [31:0] rs2_q;
+  logic [15:0] rs2_q;
   logic [63:0] stage0_q;
   clmul_fsm_stages_e state_q;
 
 
   logic [63:0] result_d;
   logic [63:0] stage0_d;
+  logic [63:0] stage1_d;
 
   // The ready_o signal is only asserted high when valid_o is low, which means we have no valid result or the pipeline is ready to consume the result, which makes ready_i high
-  assign ready_o = (!valid_o || ready_i) && (state_q == IDLE || state_q == STAGE1);
+  assign ready_o = !valid_o || ready_i;
 
   always_comb begin
-    result_d = 64'd0;
+    // Stage 0: multiply least significant 16 bits
     stage0_d = 64'd0;
-    
-    case (state_q)
-      STAGE0: begin
-        // at first stage, multiply least significant 16 bits
-        for (int i = 0; i < 16; i++) begin
-          if (rs2_q[i])
-            stage0_d = stage0_d ^ ({32'b0, rs1_q} << i);
-        end
-      end
-      STAGE1: begin
-        // at second stage we are supposed to do XORing with highest 16 bits and then XOR previous result and this stage's result
-        for (int i = 0; i < 16; i++) begin
-          if (rs2_q[i + 16])
-            stage0_d = stage0_d ^ ({32'b0, rs1_q} << i);
-        end
+    for (int i = 0; i < 16; i++) begin
+      if (rs2_i[i])
+        stage0_d = stage0_d ^ ({32'b0, rs1_i} << i);
+    end
 
-        result_d = stage0_q ^ (stage0_d << 16);
-      end
-      default: begin
-      end
-    endcase
+    // Stage 1: multiply most significant 16 bits and XOR with stage 0 result
+    stage1_d = 64'd0;
+    for (int i = 0; i < 16; i++) begin
+      if (rs2_q[i])
+        stage1_d = stage1_d ^ ({32'b0, rs1_q} << i);
+    end
+
+    result_d = stage0_q ^ (stage1_d << 16);
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -65,7 +58,7 @@ module clmul_unit #(
       result_o <= '0;
       state_q  <= IDLE;
       rs1_q <= 32'd0;
-      rs2_q <= 32'd0;
+      rs2_q <= 16'd0;
       op_q <= 1'b0;
       stage0_q <= 64'd0;
     end else begin
@@ -75,17 +68,14 @@ module clmul_unit #(
 
       case (state_q)
         IDLE: begin
-          // if we are ready to get new request, set buffered values
+          // if we are ready to get new request, run stage 0 and latch values for stage 1
           if (ready_o && valid_i) begin
             op_q <= op_i[0];
             rs1_q <= rs1_i;
-            rs2_q <= rs2_i;
-            state_q <= STAGE0;
+            rs2_q <= rs2_i[31:16];
+            stage0_q <= stage0_d;
+            state_q <= STAGE1;
           end
-        end
-        STAGE0: begin
-          stage0_q <= stage0_d;
-          state_q <= STAGE1;
         end
         STAGE1: begin
           // retire the old result if it is ready
@@ -97,8 +87,9 @@ module clmul_unit #(
             if (valid_i) begin
               op_q <= op_i[0];
               rs1_q <= rs1_i;
-              rs2_q <= rs2_i;
-              state_q <= STAGE0;
+              rs2_q <= rs2_i[31:16];
+              stage0_q <= stage0_d;
+              state_q <= STAGE1;
             end else begin
               state_q <= IDLE;
             end

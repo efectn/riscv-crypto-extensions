@@ -109,17 +109,14 @@ async def clmul_unit_test_clmul(dut):
         
         await Timer(1, unit="ns") # wait 1ns to staiblize
         
-        # IDLE -> STAGE0
+        # IDLE -> STAGE1 (stage 0 executes combinationally on inputs)
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
-        
-        # STAGE0 -> STAGE1
-        await RisingEdge(dut.clk_i)
-        await ReadOnly() # wait for FF writig
         
         await FallingEdge(dut.clk_i)
         dut.valid_i.value = 0 # Deassert valid input after one cycle
                         
+        # STAGE1 -> IDLE
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
 
@@ -165,17 +162,14 @@ async def clmul_unit_test_clmulh(dut):
         
         await Timer(1, unit="ns") # wait 1ns to staiblize
         
-        # IDLE -> STAGE0
+        # IDLE -> STAGE1 (stage 0 executes combinationally on inputs)
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
-        
-        # STAGE0 -> STAGE1
-        await RisingEdge(dut.clk_i)
-        await ReadOnly() # wait for FF writig
         
         await FallingEdge(dut.clk_i)
         dut.valid_i.value = 0 # Deassert valid input after one cycle
                         
+        # STAGE1 -> IDLE
         await RisingEdge(dut.clk_i)
         await ReadOnly() # wait for FF writing
 
@@ -230,10 +224,6 @@ async def clmul_unit_test_handshake(dut):
     # valid_i = 1, ready_i = 0, able to get new request as ready_o = 1 and pipeline was empty
     await step(1, 0, ClmulOperands.CLMUL.value, 3, 3,
                exp_ready=1, exp_valid=0)
-
-    # STAGE0, not able to get new request
-    await step(1, 0, ClmulOperands.CLMULH.value, 0x80000000, 0x80000000,
-               exp_ready=0, exp_valid=0)
 
     # STAGE1, result A becomes valid and new request B is accepted
     await step(1, 0, ClmulOperands.CLMULH.value, 0x80000000, 0x80000000,

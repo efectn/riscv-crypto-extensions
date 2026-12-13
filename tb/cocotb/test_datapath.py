@@ -166,27 +166,18 @@ async def datapath_test_two_cycle_unit(dut):
     await ClockCycles(dut.clk_i, 1)
     await Timer(1, unit = "ns")
     
-    assert dut.result_valid_o.value == 0, f"Expected result_valid_o to be 0, got {dut.result_valid_o.value}"
-    assert dut.unit_ready_o.value == 0, f"Expected unit_ready_o to be 0, got {dut.unit_ready_o.value}"
-    assert dut.result_o.value == 0x00000000, f"Expected result_o to be 0x00000000, got {dut.result_o.value}"
+    assert dut.result_valid_o.value == 0, f"Expected result_valid_o to be 0 after first cycle, got {dut.result_valid_o.value}"
+    assert dut.unit_ready_o.value == 1, f"Expected unit_ready_o to be 1 after first cycle, got {dut.unit_ready_o.value}"
+    assert dut.result_o.value == 0x00000000, f"Expected result_o to be 0x00000000 after first cycle, got {dut.result_o.value}"
     
     dut.start_unit_i.value = 0
     
     await ClockCycles(dut.clk_i, 1)
-  
     await Timer(1, unit = "ns")
     
-    assert dut.result_valid_o.value == 0, f"Expected result_valid_o to be 0 after first cycle, got {dut.result_valid_o.value}"
-    # todo: not sure about here, even if ready_i = 0 it becomes 1 between 2 cycles until we get valid_o 1, it needs to be investigated or checked during controller work
-    assert dut.unit_ready_o.value == 1, f"Expected unit_ready_o to be 1 after first cycle, got {dut.unit_ready_o.value}" 
-    assert dut.result_o.value == 0x00000000, f"Expected result_o to be 0x00000000 after first cycle, got {dut.result_o.value}"
-        
-    await ClockCycles(dut.clk_i, 2)
-    await Timer(1, unit = "ns")
-    
-    assert dut.result_valid_o.value == 1, f"Expected result_valid_o to be 0, got {dut.result_valid_o.value}"
+    assert dut.result_valid_o.value == 1, f"Expected result_valid_o to be 1, got {dut.result_valid_o.value}"
     assert dut.unit_ready_o.value == 0, f"Expected unit_ready_o to be 0, got {dut.unit_ready_o.value}"
-    assert dut.result_o.value == 0x2B421178, f"Expected result_o to be 0 after consumer ready, got {dut.result_o.value}"
+    assert dut.result_o.value == 0x2B421178, f"Expected result_o to be 0x2B421178, got {dut.result_o.value}"
     
     dut.consumer_ready_i.value = 1 # Indicate that the consumer is ready to accept the result
 
@@ -315,7 +306,7 @@ async def datapath_test_reset_while_busy(dut):
     await Timer(1, unit="ns")
 
     assert dut.result_valid_o.value == 0, f"Expected result_valid_o to be 0, got {dut.result_valid_o.value}"
-    assert dut.unit_ready_o.value == 0, f"Expected unit_ready_o to be 0, got {dut.unit_ready_o.value}"
+    assert dut.unit_ready_o.value == 1, f"Expected unit_ready_o to be 1, got {dut.unit_ready_o.value}"
 
     # Assert reset while CLMUL is busy
     await FallingEdge(dut.clk_i)

@@ -22,7 +22,6 @@ module aes_crypto_unit #(
   // Buffer some inputs and middle values for FSM logic
   logic [OP_WIDTH-1:0] op_q;
   logic [31:0] rs1_q;
-  logic [31:0] rs2_q;
   logic [AUX_WIDTH-1:0] aux_q;
   logic [31:0] stage0_q;
   clmul_fsm_stages_e state_q;
@@ -30,20 +29,22 @@ module aes_crypto_unit #(
   logic [31:0] result_d;
   logic [31:0] stage0_d;
 
-  logic [4:0] shamt;
-  assign shamt = {aux_q[1:0], 3'd0};
+  logic [4:0] shamt_i;
+  logic [4:0] shamt_q;
+  assign shamt_i = {aux_i[1:0], 3'd0};
+  assign shamt_q = {aux_q[1:0], 3'd0};
 
   logic [7:0] sbox_in;
   logic [7:0] sbox_out;
 
   logic [31:0] mixcolumn_result;
 
-  assign sbox_in = rs2_q[shamt +: 8]; // rs2_q[shamt + 8 : shamt] identical to (rs2_q >> shamt)[7:0]
+  assign sbox_in = rs2_i[shamt_i +: 8]; // rs2_i[shamt_i + 8 : shamt_i] identical to (rs2_i >> shamt_i)[7:0]
 
   aes_sbox sbox_inst (
     .in_byte(sbox_in),
     .out_byte(sbox_out),
-    .inv_i(op_q == AES32DSMI || op_q == AES32DSI)
+    .inv_i(op_i == AES32DSMI || op_i == AES32DSI)
   );
 
   aes_mixcolumn mixcolumn_inst (
@@ -53,37 +54,26 @@ module aes_crypto_unit #(
   );
 
   // The ready_o signal is only asserted high when valid_o is low, which means we have no valid result or the pipeline is ready to consume the result, which makes ready_i high
-  assign ready_o = (!valid_o || ready_i) && (state_q == IDLE || state_q == STAGE1);
+  assign ready_o = !valid_o || ready_i;
 
   always_comb begin
-    result_d = 32'd0;
-    stage0_d = 32'd0;
-    
-    case (state_q)
-      STAGE0: begin
-        stage0_d = {24'd0, sbox_out};
+    // Stage 0
+    stage0_d = {24'd0, sbox_out};
+
+    // Stage 1: MixColumn and MixColumnInv for middle-round instructions
+    case (op_q)
+      AES32DSMI: begin
+        result_d = mixcolumn_result;
       end
-
-      STAGE1: begin
-        // MixColumn and MixColumnInv for middle-round instructions
-        case (op_q)
-          AES32DSMI: begin
-            result_d = mixcolumn_result;
-          end
-          AES32ESMI: begin
-            result_d = mixcolumn_result;
-          end
-          default: begin
-            result_d = stage0_q;
-          end
-        endcase
-
-        result_d = rol(result_d, $unsigned(shamt)) ^ rs1_q;
+      AES32ESMI: begin
+        result_d = mixcolumn_result;
       end
-
       default: begin
+        result_d = stage0_q;
       end
     endcase
+
+    result_d = rol(result_d, $unsigned(shamt_q)) ^ rs1_q;
   end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -92,7 +82,6 @@ module aes_crypto_unit #(
       result_o <= '0;
       state_q  <= IDLE;
       rs1_q <= 32'd0;
-      rs2_q <= 32'd0;
       aux_q <= 5'd0;
       op_q <= 4'b0;
       stage0_q <= 32'd0;
@@ -103,18 +92,14 @@ module aes_crypto_unit #(
 
       case (state_q)
         IDLE: begin
-          // if we are ready to get new request, set buffered values
+          // if we are ready to get new request, run stage 0 and latch values for stage 1
           if (ready_o && valid_i) begin
             op_q <= op_i;
             rs1_q <= rs1_i;
-            rs2_q <= rs2_i;
             aux_q <= aux_i;
-            state_q <= STAGE0;
+            stage0_q <= stage0_d;
+            state_q <= STAGE1;
           end
-        end
-        STAGE0: begin
-          stage0_q <= stage0_d;
-          state_q <= STAGE1;
         end
         STAGE1: begin
           // retire the old result if it is ready
@@ -126,9 +111,9 @@ module aes_crypto_unit #(
             if (valid_i) begin
               op_q <= op_i;
               rs1_q <= rs1_i;
-              rs2_q <= rs2_i;
               aux_q <= aux_i;
-              state_q <= STAGE0;
+              stage0_q <= stage0_d;
+              state_q <= STAGE1;
             end else begin
               state_q <= IDLE;
             end
