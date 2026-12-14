@@ -268,13 +268,14 @@ make act4
 make synth SYNTH_TOP=aes_crypto_unit
 make synth-2cycle
 make synth-units
+make synth-top
 make synth-all
 make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=xc7
 ```
 
-- Runner: `synth/run_yosys.py`; converts RTL once with `sv2v` into `build/synth/<target>/crypto.v`, runs target-specific Yosys synthesis (`stat`, ABC9 delay/Fmax, and `ltp @comb` excluding technology FFs), and prints formatted reports and summary tables.
+- Runner: `synth/run_yosys.py`; converts crypto RTL with `sv2v` into `build/synth/<target>/crypto.v` (and full `cv32e40x_core_only` / `cv32e40x_top` into `cv32e40x_top.src.v` using `synth/cv32e40x_fpga_clock_gate.sv`, `synth/cv32e40x_core_only.sv`, and a staged IF/LSU split of `cv32e40x_mpu` without modifying the submodule), runs target-specific Yosys synthesis (`stat`, ABC9 delay/Fmax, and `ltp @comb` excluding technology FFs), and prints formatted reports and summary tables.
 - `FPGA_TARGET` is set at the top of `Makefile` (`gowin`, `xc7`, `xcu`, `xcup`, `ecp5`, `ice40_hx`, `ice40_up`).
-- Artifacts: `build/synth/<target>/` (`crypto.v`, `<module>.log`, `<module>.v`). Setting `BENCHMARK_RESULTS` (or `--json`) also emits a schema v1 `synthesis` artifact consumed by `.github/scripts/build_pages.py` and the `FPGA Synthesis` tab in `docs/dashboard/` (wired into `.github/workflows/ci-benchmarks.yml`).
+- Artifacts: `build/synth/<target>/` (`crypto.v`, `cv32e40x_top.src.v`, `<module>.log`, `<module>.v`). Setting `BENCHMARK_RESULTS` (or `--json`) also emits a schema v1 `synthesis` artifact consumed by `.github/scripts/build_pages.py` and the `FPGA Synthesis` tab in `docs/dashboard/` (wired into `.github/workflows/ci-benchmarks.yml`).
 
 ## Benchmarks and Application Verification
 

@@ -29,33 +29,69 @@ UNITS = ["bitmap_unit", "clmul_unit", "xperm_unit", "aes_crypto_unit", "shangmi_
 GROUPS = {
     "2cycle": ["aes_crypto_unit", "clmul_unit", "shangmi_crypto_unit"],
     "units": UNITS,
-    "all": UNITS + ["crypto_decoder", "crypto_controller", "crypto_datapath", "crypto_coprocessor"],
+    "all": UNITS + ["crypto_decoder", "crypto_controller", "crypto_datapath", "crypto_coprocessor", "cv32e40x_core_only", "cv32e40x_top"],
 }
-ALIASES = {k: f"crypto_{k}" for k in ("decoder", "controller", "datapath", "coprocessor")}
+ALIASES = {**{k: f"crypto_{k}" for k in ("decoder", "controller", "datapath", "coprocessor")}, "core": "cv32e40x_core_only", "top": "cv32e40x_top"}
+TOP_MODS = {"cv32e40x_core_only", "cv32e40x_top"}
 IGNORE_CELLS = {"$scopeinfo", "GND", "VCC"}
+SYNTH_DIR = pathlib.Path(__file__).resolve().parent
+FPGA_CLOCK_GATE = SYNTH_DIR / "cv32e40x_fpga_clock_gate.sv"
+CORE_ONLY_SV = SYNTH_DIR / "cv32e40x_core_only.sv"
 
 
-def run_sv2v(out_v: pathlib.Path) -> None:
-    srcs = [
-        RTL / "cv32e40x/rtl/include/cv32e40x_pkg.sv",
+def _crypto_srcs() -> list[pathlib.Path]:
+    return [
         RTL / "common/rv32_crypto_pkg.sv",
         RTL / "common/rv32_utils_pkg.sv",
         *sorted((RTL / "units/misc").glob("*.sv")),
         *sorted((RTL / "units").glob("*.sv")),
         *(RTL / f"crypto_{n}.sv" for n in ("decoder", "controller", "datapath", "coprocessor")),
     ]
+
+
+def run_sv2v(out_v: pathlib.Path) -> None:
+    srcs = [RTL / "cv32e40x/rtl/include/cv32e40x_pkg.sv", *_crypto_srcs()]
     out_v.parent.mkdir(parents=True, exist_ok=True)
     if not out_v.exists() or out_v.stat().st_mtime < max(p.stat().st_mtime for p in srcs):
         subprocess.run(["sv2v", "-w", str(out_v), *map(str, srcs)], check=True)
 
 
-def synth_one(top: str, target: str) -> dict:
+def run_sv2v_top(out_v: pathlib.Path) -> None:
+    cv32_rtl = RTL / "cv32e40x/rtl"
+    pkg = cv32_rtl / "include/cv32e40x_pkg.sv"
+    if not pkg.exists():
+        sys.exit("Error: CV32E40X sources missing; run: git submodule update --init --recursive")
+    raw_cv32 = sorted(cv32_rtl.glob("*.sv"))
+    deps = [pkg, *raw_cv32, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), RTL / "cv32e40x_top.sv", pathlib.Path(__file__)]
+    out_v.parent.mkdir(parents=True, exist_ok=True)
+    if out_v.exists() and out_v.stat().st_mtime >= max(p.stat().st_mtime for p in deps):
+        return
+
+    # sv2v type-checks dead generate branches in cv32e40x_mpu; split IF/LSU variants into one temp file.
+    mpu = (cv32_rtl / "cv32e40x_mpu.sv").read_text(encoding="utf-8")
+    gen = re.compile(r"generate\s+if \(IF_STAGE\) begin: mpu_if(.*?)end\s+else begin: mpu_lsu(.*?)end\s+endgenerate", re.S)
+    m = gen.search(mpu) or sys.exit("Error: IF_STAGE generate block not found in cv32e40x_mpu.sv")
+    patch_v = out_v.with_name("_cv32_mpu_split.sv")
+    patch_v.write_text("\n".join([
+        gen.sub(m.group(1), mpu).replace("module cv32e40x_mpu ", "module cv32e40x_mpu_if ", 1),
+        gen.sub(m.group(2), mpu).replace("module cv32e40x_mpu ", "module cv32e40x_mpu_lsu ", 1),
+        (cv32_rtl / "cv32e40x_if_stage.sv").read_text(encoding="utf-8").replace("cv32e40x_mpu\n", "cv32e40x_mpu_if\n"),
+        (cv32_rtl / "cv32e40x_load_store_unit.sv").read_text(encoding="utf-8").replace("cv32e40x_mpu\n", "cv32e40x_mpu_lsu\n"),
+    ]), encoding="utf-8")
+
+    skip = {"cv32e40x_if_c_obi.sv", "cv32e40x_if_xif.sv", "cv32e40x_mpu.sv", "cv32e40x_if_stage.sv", "cv32e40x_load_store_unit.sv"}
+    srcs = [pkg, cv32_rtl / "cv32e40x_if_c_obi.sv", cv32_rtl / "cv32e40x_if_xif.sv",
+            *[p for p in raw_cv32 if p.name not in skip], patch_v, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), RTL / "cv32e40x_top.sv"]
+    subprocess.run(["sv2v", "-w", str(out_v), *map(str, srcs)], check=True)
+
+
+def synth_one(top: str, target: str, src_v: pathlib.Path) -> dict:
     synth_cmd, ff_excl = TARGETS[target]
     out_dir = BUILD / target
     log_path = out_dir / f"{top}.log"
     stat_path = out_dir / f"{top}.stat.json"
     cmd = (
-        f"read_verilog crypto.v; {synth_cmd.format(top=top)}; "
+        f"read_verilog {src_v.name}; {synth_cmd.format(top=top)}; "
         f"tee -q -o {stat_path.name} stat -json; "
         f"select -set comb * {ff_excl} %d; ltp @comb; write_verilog -noattr {top}.v"
     )
@@ -145,13 +181,17 @@ def main() -> int:
             sys.exit(f"Error: '{tool}' not found on PATH.")
 
     mods = list(dict.fromkeys(m for arg in args.modules for m in GROUPS.get(arg, [ALIASES.get(arg, arg)])))
-    verilog = BUILD / args.target / "crypto.v"
-    run_sv2v(verilog)
+    crypto_v = BUILD / args.target / "crypto.v"
+    top_v = BUILD / args.target / "cv32e40x_top.src.v"
+    if any(m not in TOP_MODS for m in mods):
+        run_sv2v(crypto_v)
+    if any(m in TOP_MODS for m in mods):
+        run_sv2v_top(top_v)
 
     rows = []
     for mod in mods:
         print(f"[yosys:{args.target}] {mod}...", flush=True)
-        row = synth_one(mod, args.target)
+        row = synth_one(mod, args.target, top_v if mod in TOP_MODS else crypto_v)
         rows.append(row)
         if not args.summary_only or len(mods) == 1:
             print_report(row, args.target)

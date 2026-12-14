@@ -108,7 +108,7 @@ endif
 
 .PHONY: all test bitmap nist-hash sm3-hash clmul xperm wave list distclean help cv32e40x-build cv32e40x-run
 .PHONY: firmware firmware-run act4 benchmark-algorithms test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot test-mcuboot benchmark-mcuboot FORCE
-.PHONY: benchmark-instructions synth synth-2cycle synth-units synth-all
+.PHONY: benchmark-instructions synth synth-2cycle synth-units synth-top synth-all
 all: test
 
 test:
@@ -204,6 +204,9 @@ synth-2cycle:
 synth-units:
 	python3 synth/run_yosys.py --target $(FPGA_TARGET) --summary-only units
 
+synth-top:
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) cv32e40x_top
+
 synth-all:
 	python3 synth/run_yosys.py --target $(FPGA_TARGET) --summary-only all
 
@@ -238,7 +241,8 @@ list:
 	@echo "  make synth [SYNTH_TOP=aes_crypto_unit] [FPGA_TARGET=$(FPGA_TARGET)]  # sv2v + Yosys FPGA synthesis & timing"
 	@echo "  make synth-2cycle [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize 2-cycle units (AES, CLMUL, SM4)"
 	@echo "  make synth-units [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize all 7 functional units"
-	@echo "  make synth-all [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize all units + decoder/controller/datapath/coprocessor"
+	@echo "  make synth-top [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize full cv32e40x_top (core + coprocessor)"
+	@echo "  make synth-all [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize all units + decoder/controller/datapath/coprocessor + cv32e40x_top"
 
 distclean:
 	rm -rf $(BUILD_DIR) $(WAVE_DIR) sim_build __pycache__ tb/cocotb/__pycache__
@@ -248,7 +252,7 @@ help: list
 
 # The standalone C++ simulator does not require cocotb.
 ifneq ($(strip $(MAKECMDGOALS)),)
-ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms benchmark-instructions test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot test-mcuboot benchmark-mcuboot synth synth-2cycle synth-units synth-all help list,$(MAKECMDGOALS))),)
+ifeq ($(strip $(filter-out cv32e40x-build cv32e40x-run firmware firmware-run act4 benchmark-algorithms benchmark-instructions test-bearssl benchmark-bearssl benchmark-bearssl-tls test-mbedtls benchmark-mbedtls benchmark-mbedtls-tls test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls test-wolfboot benchmark-wolfboot test-mcuboot benchmark-mcuboot synth synth-2cycle synth-units synth-top synth-all help list,$(MAKECMDGOALS))),)
 SKIP_COCOTB := 1
 endif
 endif
