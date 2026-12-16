@@ -127,6 +127,7 @@ def generate_test_vectors(num_vectors: int, operand: AESOperands):
 
 async def reset_values(dut):
     dut.rst_ni.value = 0 # Reset the DUT
+    dut.flush_i.value = 0
     dut.valid_i.value = 0
     dut.ready_i.value = 0
     dut.op_i.value = 0
@@ -494,3 +495,44 @@ async def aes_unit_test_handshake(dut):
     # valid_i = 0, ready_i = 1, consume D and have empty pipeline
     await step(0, 1, AESOperands.AES32ESI.value, 0, 0, 0,
                exp_ready=1, exp_valid=0)
+
+@cocotb.test()
+async def aes_crypto_unit_test_flush(dut):
+    Clock(dut.clk_i, 10, unit="ns").start()
+    await reset_values(dut)
+
+    async def step(valid, ready, flush, op, rs1, rs2, bs, exp_ready, exp_valid, exp_result=None):
+        await FallingEdge(dut.clk_i)
+        dut.valid_i.value = valid
+        dut.ready_i.value = ready
+        dut.flush_i.value = flush
+        dut.op_i.value = op
+        dut.rs1_i.value = rs1
+        dut.rs2_i.value = rs2
+        dut.aux_i.value = bs
+        await Timer(1, unit="ns")
+        assert int(dut.ready_o.value) == exp_ready
+        await RisingEdge(dut.clk_i)
+        await ReadOnly()
+        assert int(dut.valid_o.value) == exp_valid
+        if exp_valid and exp_result is not None:
+            assert int(dut.result_o.value) == exp_result
+
+    A = golden_aes_crypto_unit(0x11223344, 0x55667788, 1, AESOperands.AES32ESMI)
+    C = golden_aes_crypto_unit(0xAABBCCDD, 0x01020304, 2, AESOperands.AES32DSMI)
+
+    # 1. Flush in-flight STAGE1 op (with simultaneous valid_i rejected)
+    await step(1, 0, 0, AESOperands.AES32ESMI.value, 0x11223344, 0x55667788, 1, exp_ready=1, exp_valid=0)
+    await step(1, 0, 1, AESOperands.AES32ESI.value, 0, 0x12345678, 0, exp_ready=1, exp_valid=0)
+    await step(0, 1, 0, AESOperands.AES32ESI.value, 0, 0, 0, exp_ready=1, exp_valid=0)
+
+    # 2. Flush both stalled output A and in-flight STAGE1 op B
+    await step(1, 0, 0, AESOperands.AES32ESMI.value, 0x11223344, 0x55667788, 1, exp_ready=1, exp_valid=0)
+    await step(1, 0, 0, AESOperands.AES32ESI.value, 0, 0x12345678, 0, exp_ready=1, exp_valid=1, exp_result=A)
+    await step(0, 0, 1, AESOperands.AES32ESI.value, 0, 0, 0, exp_ready=0, exp_valid=0)
+    await step(0, 1, 0, AESOperands.AES32ESI.value, 0, 0, 0, exp_ready=1, exp_valid=0)
+
+    # 3. Normal 2-cycle operation resumes after flush
+    await step(1, 1, 0, AESOperands.AES32DSMI.value, 0xAABBCCDD, 0x01020304, 2, exp_ready=1, exp_valid=0)
+    await step(0, 1, 0, AESOperands.AES32ESI.value, 0, 0, 0, exp_ready=1, exp_valid=1, exp_result=C)
+    await step(0, 1, 0, AESOperands.AES32ESI.value, 0, 0, 0, exp_ready=1, exp_valid=0)

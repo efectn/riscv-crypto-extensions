@@ -4,6 +4,7 @@ module aes_crypto_unit #(
 ) (
   input  logic                 clk_i,
   input  logic                 rst_ni,
+  input  logic                 flush_i, // flush_i clears in-flight state and pending output
 
   input  logic                 valid_i, // valid_i indicates that the request is valid and the unit should sample the inputs
   output logic                 ready_o, // ready_o indicates that the unit can accept new request
@@ -85,6 +86,9 @@ module aes_crypto_unit #(
       aux_q <= 5'd0;
       op_q <= 4'b0;
       stage0_q <= 32'd0;
+    end else if (flush_i) begin
+      valid_o  <= 1'b0;
+      state_q  <= IDLE;
     end else begin
       // consume the result if it is ready
       if (valid_o && ready_i)

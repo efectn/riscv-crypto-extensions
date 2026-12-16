@@ -101,6 +101,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) bitmap_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
+        .flush_i(1'b0),
         .valid_i(unit_sel_mux[0] & start_unit_i & unit_readies[0]),
         .ready_o(unit_readies[0]),
         .op_i(op_mux),
@@ -118,6 +119,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) clmul_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
+        .flush_i(1'b0),
         .valid_i(unit_sel_mux[1] & start_unit_i & unit_readies[1]),
         .ready_o(unit_readies[1]),
         .op_i(op_mux),
@@ -135,6 +137,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) xperm_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
+        .flush_i(1'b0),
         .valid_i(unit_sel_mux[2] & start_unit_i & unit_readies[2]),
         .ready_o(unit_readies[2]),
         .op_i(op_mux),
@@ -152,6 +155,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) aes_crypto_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
+        .flush_i(1'b0),
         .valid_i(unit_sel_mux[3] & start_unit_i & unit_readies[3]),
         .ready_o(unit_readies[3]),
         .op_i(op_mux),
@@ -169,6 +173,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) shangmi_crypto_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
+        .flush_i(1'b0),
         .valid_i(unit_sel_mux[4] & start_unit_i & unit_readies[4]),
         .ready_o(unit_readies[4]),
         .op_i(op_mux),
@@ -186,6 +191,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) nist_hash_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
+        .flush_i(1'b0),
         .valid_i(unit_sel_mux[5] & start_unit_i & unit_readies[5]),
         .ready_o(unit_readies[5]),
         .op_i(op_mux),
@@ -203,6 +209,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) shangmi_hash_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
+        .flush_i(1'b0),
         .valid_i(unit_sel_mux[6] & start_unit_i & unit_readies[6]),
         .ready_o(unit_readies[6]),
         .op_i(op_mux),
