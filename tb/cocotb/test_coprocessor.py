@@ -562,3 +562,76 @@ async def test_coprocessor_illegal_instruction(dut):
         await Timer(1, unit="ns")
         assert dut.issue_ready_o.value == 1
         assert dut.result_valid_o.value == 0
+
+@cocotb.test()
+async def test_coprocessor_speculative_clmul_and_kill_recovery(dut):
+    clk = Clock(dut.clk_i, 10, unit="ns")
+    clk.start()
+    await reset_values(dut)
+
+    # 1. Speculative 2-cycle CLMUL: commit arrives during STAGE1 -> zero extra latency
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 1
+    dut.issue_id_i.value = 1
+    dut.issue_instr_i.value = 0x0A209733  # clmul x14, x1, x2
+    dut.issue_rs1_i.value = 0x12345678
+    dut.issue_rs2_i.value = 0x87654321
+    dut.result_ready_i.value = 1
+    await RisingEdge(dut.clk_i)  # CLMUL enters STAGE1, committed_q=0
+    await Timer(1, unit="ns")
+    assert dut.issue_ready_o.value == 0
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 1
+    dut.commit_kill_i.value = 0
+    await RisingEdge(dut.clk_i)  # CLMUL finishes AND committed_q latches 1
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 1
+    assert dut.result_rd_o.value == 14
+    assert dut.result_data_o.value == 0x2B421178
+    assert dut.issue_ready_o.value == 1
+
+    # Retire CLMUL and speculatively issue XPERM4 on the same edge
+    await FallingEdge(dut.clk_i)
+    dut.commit_valid_i.value = 0
+    dut.issue_valid_i.value = 1
+    dut.issue_id_i.value = 2
+    dut.issue_instr_i.value = 0x2820A533  # xperm4 x10, x1, x2
+    dut.issue_rs1_i.value = 0x12345678
+    dut.issue_rs2_i.value = 0x87654321
+    await RisingEdge(dut.clk_i)  # XPERM4 finishes speculatively, committed_q=0
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+    assert dut.issue_ready_o.value == 0
+
+    # 2. Kill completed speculative XPERM4 -> flushed cleanly
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 2
+    dut.commit_kill_i.value = 1
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+    assert dut.issue_ready_o.value == 1
+
+    # 3. Immediate new instruction executes cleanly after flush
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 1
+    dut.issue_id_i.value = 3
+    dut.issue_instr_i.value = 0x2820A633  # xperm4 x12, x1, x2
+    dut.issue_rs1_i.value = 0x89ABCDEF
+    dut.issue_rs2_i.value = 0x01234567
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 3
+    dut.commit_kill_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 3
+    assert dut.result_rd_o.value == 12
+    assert dut.result_data_o.value == 0xFEDCBA98

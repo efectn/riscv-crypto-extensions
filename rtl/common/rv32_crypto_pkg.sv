@@ -75,9 +75,8 @@ package rv32_crypto_pkg;
     INVALID
   } crypto_decoder_unit_sel_e;
 
-  typedef enum logic [1:0] {
+  typedef enum logic {
     CONTROLLER_IDLE,
-    CONTROLLER_WAIT_COMMIT,
     CONTROLLER_RUN
   } controller_state_t;
 endpackage

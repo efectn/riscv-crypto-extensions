@@ -37,9 +37,8 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
     logic [UNIT_NUM-1:0] unit_sel_onehot;
     logic decoder_illegal;
     logic is_rori; // rori is the only instruction using immediate during execution, so we only pass it as rs2 instead of another logic handling immediates
-    logic unit_ready;
     logic datapath_result_valid;
-    logic load_instruction, start_unit, consumer_ready, operands_from_inputs;
+    logic dispatch, consumer_ready, flush;
 
     // Define the decoder
     crypto_decoder decoder_i (
@@ -83,13 +82,11 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
 
         // datapath -> controller
         .result_valid_i(datapath_result_valid),
-        .unit_ready_i(unit_ready),
 
         // controller -> datapath
-        .load_instruction_o(load_instruction),
-        .start_unit_o(start_unit),
+        .dispatch_o(dispatch),
         .consumer_ready_o(consumer_ready),
-        .operands_from_inputs_o(operands_from_inputs)
+        .flush_o(flush)
     );
 
     // Define the datapath
@@ -105,14 +102,12 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
         .unit_sel_i(unit_sel_onehot), // datapath needs one-hotted unit selection
 
         // controller -> datapath
-        .load_instruction_i(load_instruction),
-        .start_unit_i(start_unit),
+        .dispatch_i(dispatch),
         .consumer_ready_i(consumer_ready),
-        .operands_from_inputs_i(operands_from_inputs),
+        .flush_i(flush),
 
         // datapath -> controller
-        .unit_ready_o(unit_ready),
-        .result_valid_o(datapath_result_valid), // controller directly outputs this to XIF result interface during RUN state
+        .result_valid_o(datapath_result_valid), // valid_o is gated with committed_q in RUN state at controller
 
         // XIF result interface
         .x_id_o(result_id_o),

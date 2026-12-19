@@ -32,7 +32,7 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `rtl/units/` | Seven functional units; AES/SM4 helpers in `misc/` |
 | `rtl/crypto_decoder.sv` | Instruction legality, operation, operand fields, auxiliary values, and unit selection |
 | `rtl/crypto_controller.sv` | Issue, commit, dispatch, and result handshake control |
-| `rtl/crypto_datapath.sv` | Operand storage, dispatch, unit wiring, and result selection |
+| `rtl/crypto_datapath.sv` | Instruction metadata, dispatch, unit wiring, and result selection |
 | `rtl/crypto_coprocessor.sv` | Decoder/controller/datapath integration |
 | `rtl/cv32e40x_top.sv` | Core configuration and CV-X-IF integration |
 | `sim_model/` | C++ simulator, bare-metal startup, and firmware linker script |
@@ -84,20 +84,20 @@ All instructions are decoded in `rtl/crypto_decoder.sv`.
 ### Core and controller
 
 - `rtl/cv32e40x_top.sv` instantiates `cv32e40x_core` with `M_EXT=M`, `A_EXT=A_NONE`, `B_EXT=B_NONE`, `X_EXT=1`, and `NUM_MHPMCOUNTERS=1`; boot address is `0x100`, initial trap-vector address is `0x0`.
-- The controller has `CONTROLLER_IDLE`, `CONTROLLER_WAIT_COMMIT`, and `CONTROLLER_RUN` states. A legal issue can move directly from IDLE to RUN when its matching commit arrives in the same cycle.
-- **Only one crypto instruction may be outstanding.** With reset released, issue is ready in IDLE or in RUN when the current result transfers. The controller can replace the retiring instruction on that edge, skipping the IDLE cycle.
-- AES and CLMUL use `IDLE`, `STAGE0`, and `STAGE1`, with two computation stages. This does not mean the integrated instruction takes two cycles: commit timing, dispatch, result transfer, and controller turnaround also affect latency and throughput.
+- The controller has two states: `CONTROLLER_IDLE` and `CONTROLLER_RUN`, plus a `committed_q` flag. A legal issue that is not immediately killed starts the selected functional unit speculatively on the issue cycle and enters `CONTROLLER_RUN` (`committed_q` is set on same-cycle or delayed non-kill commit).
+- **Only one crypto instruction may be outstanding.** With reset released, issue is ready in `CONTROLLER_IDLE` or in `CONTROLLER_RUN` on the retiring edge of a committed result (`result_valid_i && committed_q && result_ready_i`). The controller can replace the retiring instruction on that edge, skipping the IDLE cycle.
+- AES, SM4, and CLMUL use a two-state FSM (`IDLE`, `STAGE1`) with stage 0 running combinationally on the issue edge and stage 1 completing in the second cycle. This does not mean the integrated instruction takes two cycles: commit timing, dispatch, result transfer, and controller turnaround also affect latency and throughput.
 
 ### CV-X-IF and unit handshakes
 
 Preserve these behaviors when changing controller, datapath, or unit timing:
 
 - Accept issue only through the issue valid/ready handshake and legal decode. Unsupported encodings must not dispatch a unit or produce a writeback.
-- Preserve operands, operation, auxiliary bits, destination register, and instruction ID for an accepted instruction until its result is consumed or it is killed before execution.
-- A matching non-killed commit authorizes execution. Handle same-cycle issue/commit and delayed commit; commits with another ID must not start or discard the waiting instruction.
-- A matching `commit_kill_i` with a new issue in IDLE or on a result transfer, or while waiting for commit, discards that instruction without execution or result. RUN does not implement late cancellation for the executing instruction.
-- Same-cycle issue/commit uses the input operand bypass (`operands_from_inputs`); delayed commit uses stored operands. Result selection and consumption use the stored unit even when a new instruction dispatches through the bypass on the result transfer edge.
-- Unit requests transfer on `valid_i && ready_o`; unit results transfer on `valid_o && ready_i`. XIF results transfer on `result_valid_o && result_ready_i`.
+- Preserve destination register, active unit selection (`unit_sel_q`), and instruction ID (`x_id_q`) for an accepted instruction until its result is consumed or it is flushed by `commit_kill_i`.
+- A matching non-killed commit authorizes result retirement (`committed_q`). `result_valid_o` and `consumer_ready_o` are gated by registered `committed_q` (no combinational commit-to-result bypass); commits with another ID must not commit or flush the active instruction.
+- A matching `commit_kill_i` with a new issue in IDLE or on a result transfer discards that instruction without starting a unit. A matching `commit_kill_i` in `CONTROLLER_RUN` while `committed_q == 0` asserts synchronous `flush_i` to all units, clears in-flight state and pending outputs, and returns to `CONTROLLER_IDLE` without retiring a result or accepting a new issue on that cycle.
+- A single controller `dispatch_o` / datapath `dispatch_i` signal starts the selected unit and captures instruction metadata on the same edge. Units dispatch directly from the issue inputs on the issue edge. Result selection and consumption use the stored `unit_sel_q` even when a new instruction dispatches on the result transfer edge.
+- Unit requests transfer on `valid_i && ready_o` (unless `flush_i` is asserted on that edge); unit results transfer on `valid_o && ready_i`. XIF results transfer on `result_valid_o && result_ready_i`.
 - While a valid result is stalled, keep data, destination register, ID, and write-enable stable. A new issue can transfer only in IDLE or on the edge consuming the old result.
 - Active-low reset must clear pending work and result validity. A result from before reset must not appear afterward.
 - Decoder unit selection is an enum index converted to one-hot by the coprocessor. Keep enum ordering and datapath indices consistent; illegal decode selects no unit.

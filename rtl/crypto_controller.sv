@@ -30,112 +30,125 @@ module crypto_controller import cv32e40x_pkg::*; import rv32_crypto_pkg::*; #(
     output logic                  result_we_o,
 
     // Datapath interface
-    input logic result_valid_i, // from datapath
-    input logic unit_ready_i, // from datapath
+    input  logic result_valid_i, // from datapath
 
-    output logic load_instruction_o, // to datapath
-    output logic start_unit_o, // to datapath
-    output logic consumer_ready_o, // to datapath
-    output logic operands_from_inputs_o // to datapath
+    output logic dispatch_o,         // to datapath
+    output logic consumer_ready_o,   // to datapath
+    output logic flush_o             // to datapath
 );
-    logic [1:0] state_q;
-    logic [1:0] state_d;
+    controller_state_t state_q;
+    controller_state_t state_d;
+
+    logic committed_q;
+    logic committed_d;
 
     logic [X_ID_WIDTH-1:0] issue_id_q;
-    logic [4:0] result_rd_q; 
+    logic [4:0] result_rd_q;
+
+    logic issue_commit_match;
+    logic run_commit_match;
+    logic run_commit_kill;
+    logic run_commit_ok;
+
+    assign issue_commit_match = commit_valid_i && (commit_id_i == issue_id_i);
+    assign run_commit_match   = commit_valid_i && (commit_id_i == issue_id_q);
+    assign run_commit_kill    = !committed_q && run_commit_match && commit_kill_i;
+    assign run_commit_ok      = !committed_q && run_commit_match && !commit_kill_i;
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-            state_q <= CONTROLLER_IDLE;
+            state_q     <= CONTROLLER_IDLE;
+            committed_q <= 1'b0;
             result_rd_q <= 5'd0;
-            issue_id_q <= 4'd0;
+            issue_id_q  <= {X_ID_WIDTH{1'b0}};
         end else begin
-            state_q <= state_d;
+            state_q     <= state_d;
+            committed_q <= committed_d;
 
-            if (load_instruction_o) begin
+            if (dispatch_o) begin
                 result_rd_q <= issue_rd_i;
-                issue_id_q <= issue_id_i;
+                issue_id_q  <= issue_id_i;
             end
         end
     end
 
     always_comb begin
-        state_d = state_q;
+        state_d     = state_q;
+        committed_d = committed_q;
 
-        operands_from_inputs_o = 1'b0;
-        load_instruction_o     = 1'b0;
-        start_unit_o           = 1'b0;
-        consumer_ready_o       = 1'b0;
-        issue_accept_o    = 1'b0;
-        issue_writeback_o = 1'b0;
-        result_valid_o = 1'b0;
-        result_we_o    = 1'b0;
-        result_rd_o    = '0;
-        
+        dispatch_o         = 1'b0;
+        consumer_ready_o   = 1'b0;
+        flush_o            = 1'b0;
+        issue_accept_o     = 1'b0;
+        issue_writeback_o  = 1'b0;
+        result_valid_o     = 1'b0;
+        result_we_o        = 1'b0;
+        result_rd_o        = '0;
+
         case (state_q)
             CONTROLLER_IDLE: begin
                 if (issue_valid_i && !decoder_illegal_i) begin
-                    if (commit_valid_i && !commit_kill_i && commit_id_i == issue_id_i) begin
-                        state_d = CONTROLLER_RUN;
-                        start_unit_o = 1'b1;
-                        operands_from_inputs_o = 1'b1;
-                        load_instruction_o = 1'b1;
-                    end else if (commit_valid_i && commit_kill_i && commit_id_i == issue_id_i) begin
-                        state_d = CONTROLLER_IDLE;
-                    end else begin
-                        load_instruction_o = 1'b1;
-                        state_d = CONTROLLER_WAIT_COMMIT;
-                    end
-
-                    issue_accept_o = 1'b1;
+                    issue_accept_o    = 1'b1;
                     issue_writeback_o = 1'b1;
-                end
-            end
 
-            CONTROLLER_WAIT_COMMIT: begin
-                if (commit_valid_i && commit_id_i == issue_id_q && !commit_kill_i) begin
-                    state_d = CONTROLLER_RUN;
-                    start_unit_o = 1'b1;
-                end else if (commit_valid_i && commit_id_i == issue_id_q && commit_kill_i) begin
-                    state_d = CONTROLLER_IDLE;
+                    if (issue_commit_match && commit_kill_i) begin
+                        state_d     = CONTROLLER_IDLE;
+                        committed_d = 1'b0;
+                    end else begin
+                        state_d            = CONTROLLER_RUN;
+                        dispatch_o         = 1'b1;
+                        committed_d        = issue_commit_match;
+                    end
                 end
             end
 
             CONTROLLER_RUN: begin
-                start_unit_o = 1'b0;
-                result_valid_o = result_valid_i; // directly get it from datapath
-                consumer_ready_o = result_ready_i; // from top cv32e40x_pkg
-                result_rd_o = result_rd_q;
-                result_we_o = 1'b1;
+                result_valid_o   = result_valid_i && committed_q;
+                consumer_ready_o = result_ready_i && committed_q;
+                result_rd_o      = result_rd_q;
+                result_we_o      = 1'b1;
 
-                if (result_valid_i && result_ready_i) begin // hadnshare: result_valid_o && result_ready_i
-                    state_d = CONTROLLER_IDLE;
+                // go back to IDLE step in case of commit kill
+                if (run_commit_kill) begin
+                    flush_o     = 1'b1;
+                    state_d     = CONTROLLER_IDLE;
+                    committed_d = 1'b0;
+                end else begin
+                    // let commited_q be 1 next cycle
+                    if (run_commit_ok) begin
+                        committed_d = 1'b1;
+                    end
 
-                    if (issue_valid_i && !decoder_illegal_i) begin
-                        if (commit_valid_i && !commit_kill_i && commit_id_i == issue_id_i) begin
-                            state_d = CONTROLLER_RUN;
-                            start_unit_o = 1'b1;
-                            operands_from_inputs_o = 1'b1;
-                            load_instruction_o = 1'b1;
-                        end else if (commit_valid_i && commit_kill_i && commit_id_i == issue_id_i) begin
-                            state_d = CONTROLLER_IDLE;
-                        end else begin
-                            load_instruction_o = 1'b1;
-                            state_d = CONTROLLER_WAIT_COMMIT;
+                    // consume the result
+                    if (result_valid_o && result_ready_i) begin
+                        state_d     = CONTROLLER_IDLE;
+                        committed_d = 1'b0;
+
+                        // accept a new issue if available
+                        if (issue_valid_i && !decoder_illegal_i) begin
+                            issue_accept_o    = 1'b1;
+                            issue_writeback_o = 1'b1;
+
+                            if (issue_commit_match && commit_kill_i) begin
+                                state_d     = CONTROLLER_IDLE;
+                                committed_d = 1'b0;
+                            end else begin
+                                state_d            = CONTROLLER_RUN;
+                                dispatch_o         = 1'b1;
+                                committed_d        = issue_commit_match;
+                            end
                         end
-
-                        issue_accept_o = 1'b1;
-                        issue_writeback_o = 1'b1;
                     end
                 end
             end
 
             default: begin
-                state_d = CONTROLLER_IDLE;
+                state_d     = CONTROLLER_IDLE;
+                committed_d = 1'b0;
             end
         endcase
     end
 
-    // The controller is ready to accept a new issue when it is either IDLE or RUN and the result is valid and ready to be consumed.
-    assign issue_ready_o = rst_ni && ((state_q == CONTROLLER_IDLE) || ((state_q == CONTROLLER_RUN) && result_valid_i && result_ready_i));
+    // Ready to accept a new issue when IDLE, or in RUN on the retiring edge of a committed result.
+    assign issue_ready_o = rst_ni && ((state_q == CONTROLLER_IDLE) || ((state_q == CONTROLLER_RUN) && result_valid_i && committed_q && result_ready_i));
 endmodule
