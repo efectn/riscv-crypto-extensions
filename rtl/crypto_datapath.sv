@@ -40,6 +40,37 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         end
     end
 
+    // Input register for single-cycle units to align them with 2-cycle latency
+    logic                 reg_valid_q;
+    logic [31:0]          reg_rs1_q;
+    logic [31:0]          reg_rs2_q;
+    logic [OP_WIDTH-1:0]  reg_op_q;
+    logic [AUX_WIDTH-1:0] reg_aux_q;
+
+    logic reg_dispatch;
+    // 0: bitmap, 2: xperm, 5: nist_hash, 6: shangmi_hash
+    assign reg_dispatch = dispatch_i && (unit_sel_i[0] || unit_sel_i[2] || unit_sel_i[5] || unit_sel_i[6]);
+
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+            reg_valid_q <= 1'b0;
+            reg_rs1_q   <= 32'd0;
+            reg_rs2_q   <= 32'd0;
+            reg_op_q    <= {OP_WIDTH{1'b0}};
+            reg_aux_q   <= {AUX_WIDTH{1'b0}};
+        end else if (flush_i) begin
+            reg_valid_q <= 1'b0;
+        end else begin
+            reg_valid_q <= reg_dispatch;
+            if (reg_dispatch) begin
+                reg_rs1_q <= rs1_i;
+                reg_rs2_q <= rs2_i;
+                reg_op_q  <= op_i;
+                reg_aux_q <= aux_i;
+            end
+        end
+    end
+
     // Retiring result belongs to the stored one-hot unit even when a new instruction dispatches on the same edge.
     logic [UNIT_NUM-1:0] unit_active;
     assign unit_active    = unit_sel_q & unit_valids;
@@ -61,12 +92,12 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .clk_i(clk_i),
         .rst_ni(rst_ni),
         .flush_i(flush_i),
-        .valid_i(unit_sel_i[0] & dispatch_i),
+        .valid_i(unit_sel_q[0] & reg_valid_q),
         .ready_o(),
-        .op_i(op_i),
-        .rs1_i(rs1_i),
-        .rs2_i(rs2_i),
-        .aux_i(aux_i),
+        .op_i(reg_op_q),
+        .rs1_i(reg_rs1_q),
+        .rs2_i(reg_rs2_q),
+        .aux_i(reg_aux_q),
         .valid_o(unit_valids[0]),
         .ready_i(consumer_ready_i & unit_sel_q[0] & unit_valids[0]),
         .result_o(unit_results[0])
@@ -97,12 +128,12 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .clk_i(clk_i),
         .rst_ni(rst_ni),
         .flush_i(flush_i),
-        .valid_i(unit_sel_i[2] & dispatch_i),
+        .valid_i(unit_sel_q[2] & reg_valid_q),
         .ready_o(),
-        .op_i(op_i),
-        .rs1_i(rs1_i),
-        .rs2_i(rs2_i),
-        .aux_i(aux_i),
+        .op_i(reg_op_q),
+        .rs1_i(reg_rs1_q),
+        .rs2_i(reg_rs2_q),
+        .aux_i(reg_aux_q),
         .valid_o(unit_valids[2]),
         .ready_i(consumer_ready_i & unit_sel_q[2] & unit_valids[2]),
         .result_o(unit_results[2])
@@ -151,12 +182,12 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .clk_i(clk_i),
         .rst_ni(rst_ni),
         .flush_i(flush_i),
-        .valid_i(unit_sel_i[5] & dispatch_i),
+        .valid_i(unit_sel_q[5] & reg_valid_q),
         .ready_o(),
-        .op_i(op_i),
-        .rs1_i(rs1_i),
-        .rs2_i(rs2_i),
-        .aux_i(aux_i),
+        .op_i(reg_op_q),
+        .rs1_i(reg_rs1_q),
+        .rs2_i(reg_rs2_q),
+        .aux_i(reg_aux_q),
         .valid_o(unit_valids[5]),
         .ready_i(consumer_ready_i & unit_sel_q[5] & unit_valids[5]),
         .result_o(unit_results[5])
@@ -169,12 +200,12 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .clk_i(clk_i),
         .rst_ni(rst_ni),
         .flush_i(flush_i),
-        .valid_i(unit_sel_i[6] & dispatch_i),
+        .valid_i(unit_sel_q[6] & reg_valid_q),
         .ready_o(),
-        .op_i(op_i),
-        .rs1_i(rs1_i),
-        .rs2_i(rs2_i),
-        .aux_i(aux_i),
+        .op_i(reg_op_q),
+        .rs1_i(reg_rs1_q),
+        .rs2_i(reg_rs2_q),
+        .aux_i(reg_aux_q),
         .valid_o(unit_valids[6]),
         .ready_i(consumer_ready_i & unit_sel_q[6] & unit_valids[6]),
         .result_o(unit_results[6])

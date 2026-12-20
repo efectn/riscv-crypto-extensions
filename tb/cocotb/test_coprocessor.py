@@ -125,6 +125,16 @@ async def test_coprocessor_xperm_same_cycle(dut):
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.issue_ready_o.value == 0
+    assert dut.result_valid_o.value == 0
+
+    # XPERM4 completes on the second cycle
+    await FallingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 1
     assert dut.result_we_o.value == 1
@@ -133,10 +143,6 @@ async def test_coprocessor_xperm_same_cycle(dut):
     assert dut.result_data_o.value == 0x01234567
 
     # Result handshake happens at the next rising edge
-    await FallingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    dut.issue_valid_i.value = 0
-    dut.commit_valid_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
@@ -387,6 +393,13 @@ async def test_coprocessor_two_sequential_instructions(dut):
     dut.result_ready_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
     assert dut.result_id_o.value == 1
     assert dut.result_rd_o.value == 20
@@ -452,6 +465,13 @@ async def test_coprocessor_two_sequential_same_unit(dut):
     dut.result_ready_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
     assert dut.result_id_o.value == 11
     assert dut.result_rd_o.value == 22
@@ -476,16 +496,21 @@ async def test_coprocessor_two_sequential_same_unit(dut):
     assert dut.result_data_o.value == 0x01234567
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.issue_ready_o.value == 0
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 1
     assert dut.result_id_o.value == 12
     assert dut.result_rd_o.value == 23
     assert dut.result_data_o.value == 0xFEDCBA98
 
-    await FallingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    dut.issue_valid_i.value = 0
-    dut.commit_valid_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
@@ -512,16 +537,20 @@ async def test_coprocessor_rori_immediate(dut):
     assert dut.issue_accept_o.value == 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
     assert dut.result_we_o.value == 1
     assert dut.result_id_o.value == 13
     assert dut.result_rd_o.value == 24
     assert dut.result_data_o.value == 0xC091A2B3
 
-    await FallingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    dut.issue_valid_i.value = 0
-    dut.commit_valid_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
@@ -629,6 +658,13 @@ async def test_coprocessor_speculative_clmul_and_kill_recovery(dut):
     dut.commit_valid_i.value = 1
     dut.commit_id_i.value = 3
     dut.commit_kill_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1

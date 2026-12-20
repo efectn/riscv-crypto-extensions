@@ -67,12 +67,18 @@ async def datapath_test_single_cycle_unit(dut):
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.dispatch_i.value = 0
+
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
     assert dut.result_o.value == 0x01234567
     assert dut.x_id_o.value == 0x1
 
     await FallingEdge(dut.clk_i)
-    dut.dispatch_i.value = 0
     dut.consumer_ready_i.value = 1
 
     await RisingEdge(dut.clk_i)
@@ -157,13 +163,18 @@ async def datapath_test_sequential_instructions(dut):
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.unit_valids.value == 0x0
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.dispatch_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.unit_valids.value == 0x4
     assert dut.result_valid_o.value == 1
     assert dut.result_o.value == 0x01234567
     assert dut.x_id_o.value == 0x2
 
-    await FallingEdge(dut.clk_i)
-    dut.dispatch_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
@@ -268,6 +279,12 @@ async def datapath_test_flush_and_reset(dut):
     dut.unit_sel_i.value = 0x4
     dut.dispatch_i.value = 1
 
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.dispatch_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
