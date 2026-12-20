@@ -451,6 +451,7 @@
           { value: "fmax_mhz", label: "Est. Fmax (MHz)" },
           { value: "luts", label: "LUTs" },
           { value: "ffs", label: "FFs" },
+          { value: "brams", label: "BRAM" },
           { value: "delay_ns", label: "Delay (ns)" },
           { value: "depth", label: "Logic Depth" },
         ]
@@ -517,7 +518,7 @@
         const scopeRows = latestRows.map((row) => comparableRow(run, row));
         if (scopeRows.some((row) => row == null)) return null;
         if (kind === "synthesis") {
-          if (metric === "luts" || metric === "ffs") {
+          if (metric === "luts" || metric === "ffs" || metric === "brams") {
             return scopeRows.reduce((acc, x) => acc + (x[metric] || 0), 0);
           }
           return mean(scopeRows.map((x) => x[metric]));
@@ -545,6 +546,7 @@
       fmax_mhz: "Est. Fmax (MHz)",
       luts: "LUTs",
       ffs: "FFs",
+      brams: "BRAM",
       delay_ns: "Delay (ns)",
       depth: "Logic Depth",
     }[metric] || metric;
@@ -603,7 +605,7 @@
     const thead = document.getElementById("compare-thead");
     const tbody = document.getElementById("compare-tbody");
     document.getElementById("compare-hint").textContent = synth
-      ? "Est. Fmax, LUTs and FFs · Δ uses the nearest comparable run (+Fmax / -LUT / -FF is better)"
+      ? "Est. Fmax, LUTs, FFs and BRAM · Δ uses the nearest comparable run (+Fmax / -LUT / -FF is better)"
       : micro
       ? "Total cycles and cycles/crypto · Δ uses the nearest comparable run"
       : "Crypto cycles and speedup · Δ uses the nearest comparable run";
@@ -631,7 +633,7 @@
         const cells = perCommit.map((c) => {
           if (!c) return `<td class="num delta-flat">—</td>`;
           const fmax = c.fmax_mhz != null ? `${fmtDec(c.fmax_mhz, 1)} MHz` : "—";
-          return `<td class="num"><div class="cell-stack"><span>${fmax}</span><small>${fmtInt(c.luts)} LUT · ${fmtInt(c.ffs)} FF</small></div></td>`;
+          return `<td class="num"><div class="cell-stack"><span>${fmax}</span><small>${fmtInt(c.luts)} LUT · ${fmtInt(c.ffs)} FF · ${fmtInt(c.brams ?? 0)} BRAM</small></div></td>`;
         }).join("");
         const latestCell = perCommit[perCommit.length - 1];
         const prevCell = perCommit.slice(0, -1).reverse().find((cell) => cell != null);
@@ -698,6 +700,7 @@
         <th class="num">FFs</th>
         <th class="num">MUX</th>
         <th class="num">CARRY/ALU</th>
+        <th class="num">BRAM</th>
         <th class="num">Depth</th>
         <th class="num">Delay (ns)</th>
         <th class="num">Est. Fmax (MHz)</th>
@@ -709,6 +712,7 @@
         <td class="num">${fmtInt(r.ffs)}</td>
         <td class="num">${fmtInt(r.muxes)}</td>
         <td class="num">${fmtInt(r.carries)}</td>
+        <td class="num">${fmtInt(r.brams ?? 0)}</td>
         <td class="num">${fmtInt(r.depth)}</td>
         <td class="num">${fmtDec(r.delay_ns, 3)}</td>
         <td class="num"><span class="speedup">${fmtDec(r.fmax_mhz, 1)}</span></td>

@@ -150,8 +150,10 @@ class PagesTests(unittest.TestCase):
                     "configuration": ["gowin"], "workload_inputs": {"run_yosys.py": "sha256"},
                 },
                 "rows": [
-                    {"name": "aes_crypto_unit", "luts": 710, "ffs": 80, "muxes": 240, "carries": 2,
-                     "depth": 12, "delay_ns": 12.489, "fmax_mhz": 80.1},
+                    {"name": "aes_crypto_unit", "luts": 353, "ffs": 72, "muxes": 243, "carries": 2,
+                     "brams": 1, "depth": 11, "delay_ns": 7.696, "fmax_mhz": 129.9},
+                    {"name": "bitmap_unit", "luts": 210, "ffs": 33, "muxes": 40, "carries": 0,
+                     "depth": 9, "delay_ns": 9.440, "fmax_mhz": 105.9},
                 ],
                 "sizes": [],
             }
@@ -160,6 +162,8 @@ class PagesTests(unittest.TestCase):
             self.assertEqual(loaded["kind"], "synthesis")
             self.assertEqual(loaded["rows"][0]["target"], "gowin")
             self.assertEqual(loaded["rows"][0]["id"], "aes_crypto_unit")
+            self.assertEqual(loaded["rows"][0]["brams"], 1)
+            self.assertEqual(loaded["rows"][1]["brams"], 0)
 
 
 if __name__ == "__main__":

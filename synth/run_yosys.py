@@ -150,12 +150,12 @@ def print_report(r: dict, target: str) -> None:
 
 def print_table(rows: list[dict], target: str) -> None:
     print(f"\nSummary [{target}] (ABC9 pre-P&R estimates)")
-    print(f"{'Module':<22} {'LUTs':>6} {'FFs':>5} {'MUX':>5} {'CARRY':>5} {'Depth':>5} {'Delay(ns)':>10} {'Fmax(MHz)':>10}")
-    print("-" * 75)
+    print(f"{'Module':<22} {'LUTs':>6} {'FFs':>5} {'MUX':>5} {'CARRY':>5} {'BRAM':>4} {'Depth':>5} {'Delay(ns)':>10} {'Fmax(MHz)':>10}")
+    print("-" * 80)
     for r in rows:
         d = f"{r['delay_ns']:.3f}" if r["delay_ns"] else "N/A"
         f = f"{r['fmax_mhz']:.1f}" if r["fmax_mhz"] else "N/A"
-        print(f"{r['module']:<22} {r['luts']:>6} {r['ffs']:>5} {r['muxes']:>5} {r['carries']:>5} {r['depth']:>5} {d:>10} {f:>10}")
+        print(f"{r['module']:<22} {r['luts']:>6} {r['ffs']:>5} {r['muxes']:>5} {r['carries']:>5} {r['brams']:>4} {r['depth']:>5} {d:>10} {f:>10}")
 
 
 def write_benchmark_json(path: pathlib.Path, target: str, rows: list[dict]) -> None:
@@ -174,7 +174,7 @@ def write_benchmark_json(path: pathlib.Path, target: str, rows: list[dict]) -> N
             "workload_inputs": {"run_yosys.py": script_sha},
         },
         "rows": [
-            {k: r[k] for k in ("name", "luts", "ffs", "muxes", "carries", "depth", "delay_ns", "fmax_mhz")}
+            {k: r[k] for k in ("name", "luts", "ffs", "muxes", "carries", "brams", "depth", "delay_ns", "fmax_mhz")}
             for r in [{**row, "name": row["module"]} for row in rows]
         ],
         "sizes": [],

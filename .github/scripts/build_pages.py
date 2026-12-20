@@ -52,19 +52,23 @@ def load_suite(path: Path) -> dict:
     keys = set()
     if kind == "synthesis":
         int_fields = ("luts", "ffs", "muxes", "carries", "depth")
+        opt_int_fields = ("brams",)
         flt_fields = ("delay_ns", "fmax_mhz")
+        req_fields = {"name", *int_fields, *flt_fields}
+        allowed_fields = req_fields | set(opt_int_fields)
         for raw in result["rows"]:
-            if set(raw) != {"name", *int_fields, *flt_fields}:
+            if not (req_fields <= set(raw) <= allowed_fields):
                 raise ValueError(f"{path}: unexpected synthesis row fields")
             name = raw["name"]
             if not isinstance(name, str) or not name or name in keys:
                 raise ValueError(f"{path}: invalid or duplicate module {name!r}")
             keys.add(name)
-            if any(type(raw[f]) is not int or raw[f] < 0 for f in int_fields):
+            brams = raw.get("brams", 0)
+            if any(type(raw[f]) is not int or raw[f] < 0 for f in int_fields) or type(brams) is not int or brams < 0:
                 raise ValueError(f"{path}: invalid resource counts for {name}")
             if any(raw[f] is not None and (not isinstance(raw[f], (int, float)) or raw[f] <= 0) for f in flt_fields):
                 raise ValueError(f"{path}: invalid timing for {name}")
-            rows.append({**raw, "id": name, "target": comparison["target"], "status": "PASS"})
+            rows.append({**raw, "brams": brams, "id": name, "target": comparison["target"], "status": "PASS"})
         if not rows:
             raise ValueError(f"{path}: empty synthesis rows")
     elif kind == "microbenchmark":
