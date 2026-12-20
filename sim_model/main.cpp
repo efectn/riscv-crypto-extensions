@@ -119,7 +119,7 @@ int main(int argc, char* argv[]) {
 
     // handle command line arguments
     if (argc < 5) {
-        printf("Usage: %s <trace_enable> <program.vmem> <mem_size> <max_cycle>\n", argv[0]);
+        printf("Usage: %s <trace_enable> <program.vmem> <mem_size> <max_cycle> [trace_file]\n", argv[0]);
         return 1;
     }
 
@@ -127,6 +127,7 @@ int main(int argc, char* argv[]) {
     char* program_path = argv[2];
     bool trace_enable = atoi(argv[1]) != 0;
     uint32_t max_cycle = atoi(argv[4]);
+    const char* trace_file = argc > 5 ? argv[5] : "waveform.vcd";
 
     memory = (uint8_t*)malloc(memory_size);
     if (memory == NULL) {
@@ -146,7 +147,7 @@ int main(int argc, char* argv[]) {
         Verilated::traceEverOn(true);
         tfp = new VerilatedVcdC;
         top->trace(tfp, 99);
-        tfp->open("waveform.vcd");
+        tfp->open(trace_file);
     }
     
     top->clk_i = 0;

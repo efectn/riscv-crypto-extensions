@@ -46,9 +46,10 @@ def build_firmware():
 def main():
     rc.ensure_sim()
     elf, vmem = build_firmware()
+    # The simulator loads the BRAM T-boxes relative to the repository root.
     result = rc.run_cmd(
-        [rc.SIM, os.environ.get("TRACE", "0"), vmem, MEM_SIZE, MAX_CYCLES],
-        cwd=BUILD, check=False,
+        [rc.SIM, os.environ.get("TRACE", "0"), vmem, MEM_SIZE, MAX_CYCLES, BUILD / "waveform.vcd"],
+        check=False,
     )
     log = BUILD / "benchmark.log"
     log.write_text(result.stdout, encoding="utf-8")

@@ -18,7 +18,7 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 - CV32E40X (`rtl/cv32e40x`), ACT4 tests (`tb/integration/act4/riscv-arch-tests`), BearSSL (`tb/benchmarks/bearssl/bearssl`), Mbed TLS (`tb/benchmarks/mbedtls/mbedtls`, including its nested `tf-psa-crypto` and `framework` submodules), wolfSSL (`tb/benchmarks/wolfssl/wolfssl`), wolfBoot (`tb/benchmarks/wolfboot/wolfboot`), and MCUboot (`tb/benchmarks/mcuboot/mcuboot`) are Git submodules. Prefer changes in local wrappers, configuration, adapters, and harnesses. Modify upstream sources or submodule revisions only when needed for the task, and explain why.
 - **Reuse the shared RV32 `Zkn` core (`tb/benchmarks/common/rv32_zkn/`):** Put all library-independent RV32 scalar crypto implementations (AES key schedule/block/CBC/CTR, GHASH, SHA-256/512 init/update/compress/finish, ChaCha20) in `tb/benchmarks/common/rv32_zkn/`. Keep library-specific adapters (`tb/benchmarks/bearssl/crypto/`, `tb/benchmarks/mbedtls/crypto/`, and any future library integrations) as thin API/vtable wrappers with no duplicated crypto math or RISC-V intrinsics.
 - **Keep `AGENTS.md` dynamically updated:** Whenever a task introduces significant architectural changes, new submodules or workloads, new Make targets, shared libraries, protocol/memory-layout updates, or changed verification workflows, update the relevant sections of `AGENTS.md` in the same change. Record only verified, concrete facts and keep entries concise.
-- Keep generated ELF, VMEM, maps, logs, and simulator builds under `build/`. Cocotb waveforms go under `waves/`; the standalone simulator currently writes `waveform.vcd` in its working directory. Do not commit generated outputs.
+- Keep generated ELF, VMEM, maps, logs, and simulator builds under `build/`. Cocotb waveforms go under `waves/`. The standalone simulator defaults to `waveform.vcd` in its working directory. Do not commit generated outputs.
 - Preserve benchmark attribution and licenses; see `tb/benchmarks/README.md` and `tb/benchmarks/LICENSE`.
 - When changing commands, instructions, memory layout, or output protocols, update corresponding documentation and consumers in the same change.
 - Report what changed, which checks actually ran, and any failures or missing dependencies. A build, smoke test, ACT4 run, and application tests establish different levels of confidence; describe them accurately.
@@ -164,7 +164,7 @@ Link:      -nostdlib -nostartfiles -static -Wl,--gc-sections ... -lc -lgcc
 
 ### Runtime and memory model
 
-- Simulator: `build/cv32e40x/Vcv32e40x_top <trace_enable> <program.vmem> <mem_size> <max_cycle>`.
+- Simulator: `build/cv32e40x/Vcv32e40x_top <trace_enable> <program.vmem> <mem_size> <max_cycle> [trace_file]`. Run from the repository root so the default AES and SM4 BRAM T-box paths resolve.
 - Numeric arguments use `atoi`: pass memory sizes and cycle limits in **decimal**, including through Makefile `MEM_SIZE` and `MAX_CYCLE`.
 - Instruction/data grants are always asserted, errors are zero, and responses have one-cycle latency. Performance results describe this ideal memory model, not an FPGA memory system or cache hierarchy.
 - Memory helpers align addresses down to four bytes; stores use byte enables. This does not establish general support for unaligned C accesses. Keep accesses suitably aligned and preserve benchmark `-mstrict-align`.
