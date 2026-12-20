@@ -17,13 +17,18 @@ module bitmap_unit #(
   output logic [31:0]          result_o // result_o is the output of the unit, which is the result of the operation
 );
 
-  import rv32_utils_pkg::*;
   import rv32_crypto_pkg::*;
 
   logic [31:0] result_d;
 
-  logic [4:0] shamt; 
+  logic [4:0]  shamt;
+  logic [4:0]  rot_shamt;
+  logic [31:0] rot_out;
+
   assign shamt = rs2_i[4:0];
+  // Share one right-rotator across ROL, ROR, and RORI using rol(x, k) == ror(x, -k mod 32).
+  assign rot_shamt = (op_i == ROL) ? (5'd0 - shamt) : shamt;
+  assign rot_out   = 32'({rs1_i, rs1_i} >> rot_shamt);
 
   // The ready_o signal is only asserted high when valid_o is low, which means we have no valid result or the pipeline is ready to consume the result, which makes ready_i high
   assign ready_o = !valid_o || ready_i;
@@ -32,11 +37,8 @@ module bitmap_unit #(
     result_d = 32'd0;
 
     case (op_i[3:0])
-      ROL: begin
-        result_d = rol(rs1_i, shamt);
-      end
-      ROR, RORI: begin
-        result_d = ror(rs1_i, shamt);
+      ROL, ROR, RORI: begin
+        result_d = rot_out;
       end
       ANDN: begin
         result_d = rs1_i & ~rs2_i;
