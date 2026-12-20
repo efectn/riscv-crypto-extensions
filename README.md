@@ -41,6 +41,28 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 └── README.md
 ```
 
+## AES Implementations (`AES_IMPL`)
+
+`aes_crypto_unit` supports four compile-time 2-cycle backends selected via `AES_IMPL` (passed to `make test`, `make cv32e40x-build`, and `make synth`):
+
+- `bram_tbox` *(default)*: 512×32 synchronous BRAM T-box loaded via `$readmemh` (`rtl/units/misc/aes_tbox.hex`; note BRAM CPA/DPA side-channel leakage).
+- `lut_case`: 512×8 combinational S-box in Stage 0, MixColumn in Stage 1.
+- `lut_tbox`: input byte latched in Stage 0, 512×32 combinational T-box in Stage 1 (no `aes_mixcolumn`).
+- `canright`: Canright (CHES 2005) composite-field S-box split across Stage 0 and Stage 1 (0 BRAM, algebraic).
+
+### Gowin Synthesis Comparison (Yosys / ABC9 pre-P&R)
+
+| `AES_IMPL` | AES LUT | AES FF | BRAM | AES Fmax (MHz) | `crypto_coprocessor` Fmax (MHz) | `cv32e40x_top` Fmax (MHz) |
+|---|---:|---:|---:|---:|---:|---:|
+| `bram_tbox` *(default)* | 353 | 72 | 1 (`SPX9`) | 129.9 | 70.9 | 36.3 |
+| `lut_case` | 638 | 80 | 0 | 80.1 | 71.9 | 35.1 |
+| `lut_tbox` | 1307 | 80 | 0 | 85.9 | 69.8 | 36.8 |
+| `canright` | 657 | 84 | 0 | 76.3 | 70.1 | 36.0 |
+
+```sh
+make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=gowin AES_IMPL=bram_tbox
+```
+
 ## To-do List:
 
 - [x] Implement crypto units

@@ -34,9 +34,22 @@ GROUPS = {
 ALIASES = {**{k: f"crypto_{k}" for k in ("decoder", "controller", "datapath", "coprocessor")}, "core": "cv32e40x_core_only", "top": "cv32e40x_top"}
 TOP_MODS = {"cv32e40x_core_only", "cv32e40x_top"}
 IGNORE_CELLS = {"$scopeinfo", "GND", "VCC"}
+BRAM_CELLS = ("BSRAM", "pROM", "SP", "DP", "SDPB", "RAMB18", "RAMB36")
+AES_IMPLS = ("bram_tbox", "lut_case", "lut_tbox", "canright")
 SYNTH_DIR = pathlib.Path(__file__).resolve().parent
 FPGA_CLOCK_GATE = SYNTH_DIR / "cv32e40x_fpga_clock_gate.sv"
 CORE_ONLY_SV = SYNTH_DIR / "cv32e40x_core_only.sv"
+
+
+def _aes_defines(aes_impl: str) -> list[str]:
+    if aes_impl == "lut_case":
+        return ["-DAES_IMPL_LUT_CASE"]
+    if aes_impl == "lut_tbox":
+        return ["-DAES_IMPL_LUT_TBOX"]
+    if aes_impl == "canright":
+        return ["-DAES_IMPL_CANRIGHT"]
+    hex_path = RTL / "units/misc/aes_tbox.hex"
+    return [f'-DAES_TBOX_HEX="{hex_path}"']
 
 
 def _crypto_srcs() -> list[pathlib.Path]:
@@ -49,20 +62,21 @@ def _crypto_srcs() -> list[pathlib.Path]:
     ]
 
 
-def run_sv2v(out_v: pathlib.Path) -> None:
+def run_sv2v(out_v: pathlib.Path, aes_impl: str) -> None:
     srcs = [RTL / "cv32e40x/rtl/include/cv32e40x_pkg.sv", *_crypto_srcs()]
+    deps = [*srcs, RTL / "units/misc/aes_tbox.hex"]
     out_v.parent.mkdir(parents=True, exist_ok=True)
-    if not out_v.exists() or out_v.stat().st_mtime < max(p.stat().st_mtime for p in srcs):
-        subprocess.run(["sv2v", "-w", str(out_v), *map(str, srcs)], check=True)
+    if not out_v.exists() or out_v.stat().st_mtime < max(p.stat().st_mtime for p in deps):
+        subprocess.run(["sv2v", *_aes_defines(aes_impl), "-w", str(out_v), *map(str, srcs)], check=True)
 
 
-def run_sv2v_top(out_v: pathlib.Path) -> None:
+def run_sv2v_top(out_v: pathlib.Path, aes_impl: str) -> None:
     cv32_rtl = RTL / "cv32e40x/rtl"
     pkg = cv32_rtl / "include/cv32e40x_pkg.sv"
     if not pkg.exists():
         sys.exit("Error: CV32E40X sources missing; run: git submodule update --init --recursive")
     raw_cv32 = sorted(cv32_rtl.glob("*.sv"))
-    deps = [pkg, *raw_cv32, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), RTL / "cv32e40x_top.sv", pathlib.Path(__file__)]
+    deps = [pkg, *raw_cv32, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), RTL / "units/misc/aes_tbox.hex", RTL / "cv32e40x_top.sv", pathlib.Path(__file__)]
     out_v.parent.mkdir(parents=True, exist_ok=True)
     if out_v.exists() and out_v.stat().st_mtime >= max(p.stat().st_mtime for p in deps):
         return
@@ -82,7 +96,7 @@ def run_sv2v_top(out_v: pathlib.Path) -> None:
     skip = {"cv32e40x_if_c_obi.sv", "cv32e40x_if_xif.sv", "cv32e40x_mpu.sv", "cv32e40x_if_stage.sv", "cv32e40x_load_store_unit.sv"}
     srcs = [pkg, cv32_rtl / "cv32e40x_if_c_obi.sv", cv32_rtl / "cv32e40x_if_xif.sv",
             *[p for p in raw_cv32 if p.name not in skip], patch_v, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), RTL / "cv32e40x_top.sv"]
-    subprocess.run(["sv2v", "-w", str(out_v), *map(str, srcs)], check=True)
+    subprocess.run(["sv2v", *_aes_defines(aes_impl), "-w", str(out_v), *map(str, srcs)], check=True)
 
 
 def synth_one(top: str, target: str, src_v: pathlib.Path) -> dict:
@@ -114,6 +128,7 @@ def synth_one(top: str, target: str, src_v: pathlib.Path) -> dict:
         "ffs": sum(v for k, v in cells.items() if any(t in k for t in ("DFF", "FD", "TRELLIS_FF"))),
         "muxes": sum(v for k, v in cells.items() if any(t in k for t in ("MUX", "PFUMX"))),
         "carries": sum(v for k, v in cells.items() if any(t in k for t in ("CARRY", "ALU", "CCU2"))),
+        "brams": sum(v for k, v in cells.items() if any(k == p or k.startswith(p) for p in BRAM_CELLS)),
         "cells": cells,
         "depth": int(ltp.group(1)) if ltp else 0,
         "path": [l.strip() for l in ltp.group(2).splitlines()] if ltp else [],
@@ -125,7 +140,7 @@ def print_report(r: dict, target: str) -> None:
     timing = f"{r['delay_ns']:.3f} ns -> Est. Fmax: {r['fmax_mhz']:.1f} MHz [ABC9 pre-P&R]" if r["delay_ns"] else "N/A"
     print(f"\n=== {r['module']} [{target}] ===")
     print(f"Timing    : {timing}")
-    print(f"Resources : LUT={r['luts']}  FF={r['ffs']}  MUX={r['muxes']}  CARRY/ALU={r['carries']}  Depth={r['depth']}")
+    print(f"Resources : LUT={r['luts']}  FF={r['ffs']}  MUX={r['muxes']}  CARRY/ALU={r['carries']}  BRAM={r['brams']}  Depth={r['depth']}")
     print("Cells     :", ", ".join(f"{k}:{v}" for k, v in sorted(r["cells"].items())))
     if r["path"]:
         print(f"Crit Path : {r['path'][0]}  ==>  {r['path'][-1]}")
@@ -171,6 +186,7 @@ def write_benchmark_json(path: pathlib.Path, target: str, rows: list[dict]) -> N
 def main() -> int:
     ap = argparse.ArgumentParser(description="sv2v + Yosys FPGA synthesis & timing report")
     ap.add_argument("--target", default="gowin", choices=sorted(TARGETS))
+    ap.add_argument("--aes-impl", default=os.environ.get("AES_IMPL", "bram_tbox"), choices=AES_IMPLS)
     ap.add_argument("--summary-only", action="store_true")
     ap.add_argument("--json", type=pathlib.Path, default=None, help="Write benchmark artifact JSON")
     ap.add_argument("modules", nargs="+")
@@ -181,12 +197,13 @@ def main() -> int:
             sys.exit(f"Error: '{tool}' not found on PATH.")
 
     mods = list(dict.fromkeys(m for arg in args.modules for m in GROUPS.get(arg, [ALIASES.get(arg, arg)])))
-    crypto_v = BUILD / args.target / "crypto.v"
-    top_v = BUILD / args.target / "cv32e40x_top.src.v"
+    suffix = "" if args.aes_impl == "bram_tbox" else f"_{args.aes_impl}"
+    crypto_v = BUILD / args.target / f"crypto{suffix}.v"
+    top_v = BUILD / args.target / f"cv32e40x_top{suffix}.src.v"
     if any(m not in TOP_MODS for m in mods):
-        run_sv2v(crypto_v)
+        run_sv2v(crypto_v, args.aes_impl)
     if any(m in TOP_MODS for m in mods):
-        run_sv2v_top(top_v)
+        run_sv2v_top(top_v, args.aes_impl)
 
     rows = []
     for mod in mods:

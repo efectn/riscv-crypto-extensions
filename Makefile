@@ -1,6 +1,13 @@
 # Yosys FPGA synthesis target (supported: gowin, xc7, xcu, xcup, ecp5, ice40_hx, ice40_up)
 FPGA_TARGET ?= gowin
 SYNTH_TOP ?= aes_crypto_unit
+# AES S-box/T-box implementation (supported: bram_tbox, lut_case, lut_tbox, canright)
+AES_IMPL ?= bram_tbox
+AES_IMPLS := bram_tbox lut_case lut_tbox canright
+
+ifeq ($(filter $(AES_IMPL),$(AES_IMPLS)),)
+$(error Unknown AES_IMPL: $(AES_IMPL) (supported: $(AES_IMPLS)))
+endif
 
 SIM := verilator
 TOPLEVEL_LANG := verilog
@@ -77,7 +84,9 @@ VERILOG_SOURCES := $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv \
     $(RTL_DIR)/crypto_datapath.sv \
     $(RTL_DIR)/crypto_coprocessor.sv
 else
-EXTRA_SOURCES_aes_crypto_unit := units/misc/aes_mixcolumn.sv units/misc/aes_sbox.sv
+EXTRA_SOURCES_aes_crypto_unit := units/misc/aes_mixcolumn.sv units/misc/aes_sbox.sv \
+    units/misc/aes_sbox_canright.sv units/misc/aes_tbox.sv units/misc/aes_tbox_bram.sv \
+    units/misc/aes_cores.sv
 EXTRA_SOURCES_shangmi_crypto_unit := units/misc/sm4_sbox.sv
 ifeq ($(TEST),decoder)
 TOPLEVEL := crypto_decoder
@@ -92,14 +101,23 @@ VERILOG_SOURCES := $(addprefix $(RTL_DIR)/, \
     $(EXTRA_SOURCES_$(TEST)) $(UNIT_SOURCE))
 endif
 
-SIM_BUILD := $(BUILD_DIR)/sim_$(TEST)$(if $(filter 1,$(WAVES)),_waves)
+AES_DEFINES :=
+ifeq ($(AES_IMPL),lut_case)
+AES_DEFINES += -DAES_IMPL_LUT_CASE
+else ifeq ($(AES_IMPL),lut_tbox)
+AES_DEFINES += -DAES_IMPL_LUT_TBOX
+else ifeq ($(AES_IMPL),canright)
+AES_DEFINES += -DAES_IMPL_CANRIGHT
+endif
+
+SIM_BUILD := $(BUILD_DIR)/sim_$(TEST)$(if $(filter-out bram_tbox,$(AES_IMPL)),_$(AES_IMPL))$(if $(filter 1,$(WAVES)),_waves)
 COCOTB_RESULTS_FILE := $(BUILD_DIR)/results_$(TEST).xml
 WAVE_FILE := $(WAVE_DIR)/$(TEST).fst
 export PYTHONPATH := $(TB_DIR):$(PYTHONPATH)
 export COCOTB_RESOLVE_X := ZEROS
 
 EXTRA_ARGS := -Wall -Wno-UNUSEDPARAM --timescale 1ns/1ps
-EXTRA_ARGS += -I$(RTL_DIR)/common -I$(RTL_DIR)/units
+EXTRA_ARGS += -I$(RTL_DIR)/common -I$(RTL_DIR)/units $(AES_DEFINES)
 
 ifeq ($(WAVES),1)
 EXTRA_ARGS += --trace --trace-fst --trace-structs
@@ -119,7 +137,7 @@ cv32e40x-build:
 	@test -f $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv || { echo "CV32E40X sources missing; run: git submodule update --init --recursive"; exit 1; }
 	@mkdir -p "$(CV32_BUILD)"
 	$(SIM) --cc --exe --build -j $(VERILATOR_JOBS) --trace -Wno-fatal \
-		--top-module cv32e40x_top --Mdir "$(CV32_BUILD)" \
+		--top-module cv32e40x_top --Mdir "$(CV32_BUILD)" $(AES_DEFINES) \
 		$(CV32_SOURCES) $(CRYPTO_SOURCES) $(RTL_DIR)/cv32e40x_top.sv $(PWD)/sim_model/main.cpp
 
 cv32e40x-run:
@@ -196,19 +214,19 @@ benchmark-mcuboot: cv32e40x-build
 	python3 tb/benchmarks/mcuboot/run.py bench
 
 synth:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) $(SYNTH_TOP)
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) $(SYNTH_TOP)
 
 synth-2cycle:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) 2cycle
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) 2cycle
 
 synth-units:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --summary-only units
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --summary-only units
 
 synth-top:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) cv32e40x_top
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) cv32e40x_top
 
 synth-all:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --summary-only all
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --summary-only all
 
 wave:
 	@if [ -f $(WAVE_FILE) ]; then gtkwave $(WAVE_FILE); else echo "$(WAVE_FILE) not found. Run: make test TEST=$(TEST) WAVES=1"; fi
@@ -238,7 +256,7 @@ list:
 	@echo "  make benchmark-wolfboot  # run wolfBoot Secure Boot & OTA benchmarks"
 	@echo "  make test-mcuboot  # run MCUboot RV32 Zkn security & power-fail tests"
 	@echo "  make benchmark-mcuboot  # run MCUboot Secure Boot & OTA benchmarks"
-	@echo "  make synth [SYNTH_TOP=aes_crypto_unit] [FPGA_TARGET=$(FPGA_TARGET)]  # sv2v + Yosys FPGA synthesis & timing"
+	@echo "  make synth [SYNTH_TOP=aes_crypto_unit] [FPGA_TARGET=$(FPGA_TARGET)] [AES_IMPL=$(AES_IMPL)]  # sv2v + Yosys FPGA synthesis & timing"
 	@echo "  make synth-2cycle [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize 2-cycle units (AES, CLMUL, SM4)"
 	@echo "  make synth-units [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize all 7 functional units"
 	@echo "  make synth-top [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize full cv32e40x_top (core + coprocessor)"
