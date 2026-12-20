@@ -96,9 +96,6 @@ async def reset_values(dut):
     dut.op_q.value = 0
     dut.rs1_q.value = 0
     dut.state_q.value = 0
-    dut.stage0_q.value = 0
-    dut.stage0_d.value = 0
-    dut.sbox_in.value = 0
 
     await ClockCycles(dut.clk_i, 3)
     await FallingEdge(dut.clk_i)

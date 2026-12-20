@@ -41,16 +41,18 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 └── README.md
 ```
 
-## AES Implementations (`AES_IMPL`)
+## AES & SM4 Implementations (`AES_IMPL`, `SM4_IMPL`)
 
-`aes_crypto_unit` supports four compile-time 2-cycle backends selected via `AES_IMPL` (passed to `make test`, `make cv32e40x-build`, and `make synth`):
+`aes_crypto_unit` and `shangmi_crypto_unit` each support four compile-time 2-cycle backends selected via `AES_IMPL` and `SM4_IMPL` (passed to `make test`, `make cv32e40x-build`, and `make synth`):
 
-- `bram_tbox` *(default)*: 512×32 synchronous BRAM T-box loaded via `$readmemh` (`rtl/units/misc/aes_tbox.hex`; note BRAM CPA/DPA side-channel leakage).
-- `lut_case`: 512×8 combinational S-box in Stage 0, MixColumn in Stage 1.
-- `lut_tbox`: input byte latched in Stage 0, 512×32 combinational T-box in Stage 1 (no `aes_mixcolumn`).
-- `canright`: Canright (CHES 2005) composite-field S-box split across Stage 0 and Stage 1 (0 BRAM, algebraic).
+- `bram_tbox` *(default)*: 512×32 synchronous BRAM T-box loaded via `$readmemh` (`aes_tbox.hex` / `sm4_tbox.hex`; note BRAM CPA/DPA side-channel leakage).
+- `lut_case`: combinational S-box in Stage 0 (`aes_sbox.sv` / `sm4_sbox.sv`), linear layer (`MixColumn` / `L`,`L'`) in Stage 1.
+- `lut_tbox`: input byte latched in Stage 0, 512×32 combinational T-box in Stage 1.
+- `canright`: Canright composite-field S-box in GF(((2^2)^2)^2) split across Stage 0 and Stage 1 (0 BRAM, algebraic).
 
 ### Gowin Synthesis Comparison (Yosys / ABC9 pre-P&R)
+
+**AES (`AES_IMPL`, with `SM4_IMPL=lut_case`):**
 
 | `AES_IMPL` | AES LUT | AES FF | BRAM | AES Fmax (MHz) | `crypto_coprocessor` Fmax (MHz) | `cv32e40x_top` Fmax (MHz) |
 |---|---:|---:|---:|---:|---:|---:|
@@ -59,8 +61,18 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 | `lut_tbox` | 1307 | 80 | 0 | 85.9 | 69.8 | 36.8 |
 | `canright` | 657 | 84 | 0 | 76.3 | 70.1 | 36.0 |
 
+**SM4 (`SM4_IMPL`, with `AES_IMPL=bram_tbox`):**
+
+| `SM4_IMPL` | SM4 LUT | SM4 FF | BRAM | SM4 Fmax (MHz) | `crypto_coprocessor` Fmax (MHz) | `cv32e40x_top` Fmax (MHz) |
+|---|---:|---:|---:|---:|---:|---:|
+| `bram_tbox` *(default)* | 144 | 68 | 1 (`SPX9`) | 154.5 | 68.9 | 35.1 |
+| `lut_case` | 361 | 80 | 0 | 83.6 | 72.1 | 37.0 |
+| `lut_tbox` | 592 | 80 | 0 | 106.0 | 71.3 | 35.8 |
+| `canright` | 561 | 84 | 0 | 86.3 | 68.8 | 36.9 |
+
 ```sh
 make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=gowin AES_IMPL=bram_tbox
+make synth SYNTH_TOP=shangmi_crypto_unit FPGA_TARGET=gowin SM4_IMPL=bram_tbox
 ```
 
 ## To-do List:
@@ -121,6 +133,7 @@ make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=gowin AES_IMPL=bram_tbox
     - [ ] FPGA synthesis and implementation
         - [ ] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
             - [x] Add alternative implementations for AES and choose T-BOX BRAM as default, since it is the fastest and smallest implementation for FPGA
+            - [x] Add altenative implementations for ShangMi crypto unit
 
 ## Future Todo:
 
