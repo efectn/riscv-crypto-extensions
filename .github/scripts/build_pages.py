@@ -29,6 +29,30 @@ SUITES = {
 }
 
 
+# These historical runners used the same synthesis commands and existing metrics.
+# They added modules, selectable RTL implementations or BRAM reporting.
+LEGACY_SYNTH_RUNNERS = {
+    "719b5f442a60490bb4c5789575fd09b3de69661727d2caf45ea24d96e2507977",  # 12468b7
+    "5add943b5c63b5299614a869adcc40bc8ad6a09fc6312ded386e821c57fd6c62",  # 42e7320
+    "19d617bcad0b85b94484436490962710c027eb78aea78a44ac0a6ea3c888801d",  # 0476184
+    "a26a8528bc33e304b165b15778cd63ee562a269c67d392792b51062c5d6bcfa2",  # 249f1fb
+    "19917c6b976036ea9eddac85375eaaac4867f69123911769809a98477044854a",  # 3188146
+}
+
+
+def comparison_id(comparison: dict, kind: str) -> str:
+    if kind == "synthesis":
+        inputs = comparison.get("workload_inputs", {})
+        method = comparison.get("measurement_method")
+        if method is None and inputs.get("run_yosys.py") in LEGACY_SYNTH_RUNNERS:
+            method = "yosys-abc9-v1"
+        if method:
+            comparison = {**comparison, "measurement_method": method,
+                          "workload_inputs": {key: value for key, value in inputs.items()
+                                              if key != "run_yosys.py"}}
+    return hashlib.sha256(json.dumps(comparison, sort_keys=True).encode()).hexdigest()
+
+
 def load_suite(path: Path) -> dict:
     result = json.loads(path.read_text(encoding="utf-8"))
     suite = path.stem
@@ -63,12 +87,13 @@ def load_suite(path: Path) -> dict:
             if not isinstance(name, str) or not name or name in keys:
                 raise ValueError(f"{path}: invalid or duplicate module {name!r}")
             keys.add(name)
-            brams = raw.get("brams", 0)
-            if any(type(raw[f]) is not int or raw[f] < 0 for f in int_fields) or type(brams) is not int or brams < 0:
+            brams = raw.get("brams")
+            if (any(type(raw[f]) is not int or raw[f] < 0 for f in int_fields)
+                    or ("brams" in raw and (type(brams) is not int or brams < 0))):
                 raise ValueError(f"{path}: invalid resource counts for {name}")
             if any(raw[f] is not None and (not isinstance(raw[f], (int, float)) or raw[f] <= 0) for f in flt_fields):
                 raise ValueError(f"{path}: invalid timing for {name}")
-            rows.append({**raw, "brams": brams, "id": name, "target": comparison["target"], "status": "PASS"})
+            rows.append({**raw, "id": name, "target": comparison["target"], "status": "PASS"})
         if not rows:
             raise ValueError(f"{path}: empty synthesis rows")
     elif kind == "microbenchmark":
@@ -125,10 +150,9 @@ def load_suite(path: Path) -> dict:
             raise ValueError(f"{path}: invalid ELF size for {size['label']}")
         sizes.append({"label": size["label"], **sections, "total": sum(sections.values())})
 
-    fingerprint = hashlib.sha256(json.dumps(comparison, sort_keys=True).encode()).hexdigest()
     return {
         "id": suite, "label": SUITES[suite], "kind": kind, "order": list(SUITES).index(suite),
-        "comparison_id": fingerprint, "comparison": comparison,
+        "comparison_id": comparison_id(comparison, kind), "comparison": comparison,
         "simulator_sha256": result.get("simulator_sha256", ""),
         "rows": rows, "sizes": sizes,
     }
@@ -144,6 +168,9 @@ def merge_history(existing: list, new_entry: dict, max_runs: int) -> list:
         # The site carries the current raw logs. Older logs belong to their Actions run.
         suites = {suite_id: {key: value for key, value in suite.items() if key != "raw_log"}
                   for suite_id, suite in entry["suites"].items()}
+        synthesis = suites.get("synthesis")
+        if synthesis and synthesis.get("kind") == "synthesis" and synthesis.get("comparison"):
+            synthesis["comparison_id"] = comparison_id(synthesis["comparison"], "synthesis")
         history.append({**entry, "suites": suites})
     return [*history, new_entry][-max_runs:]
 

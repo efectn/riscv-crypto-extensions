@@ -121,7 +121,7 @@ test("synthesis-only run renders Fmax, LUT/FF deltas, BRAM, and synthesis table"
     ],
   });
   const { byId, trend } = await render([
-    run("before", { synthesis: synth("s1", 80.0, 800, 80, 0) }),
+    run("before", { synthesis: synth("s1", 80.0, 800, 80, undefined) }),
     run("after", { synthesis: synth("s1", 100.0, 720, 80, 1) }),
   ]);
   assert.equal(byId("kpi-geomean-label").textContent, "Mean Est. Fmax");
@@ -132,8 +132,13 @@ test("synthesis-only run renders Fmax, LUT/FF deltas, BRAM, and synthesis table"
   assert.match(byId("compare-tbody").html, /delta-good">\+25\.00%/);
   assert.match(byId("compare-tbody").html, /delta-good">-10\.00%/);
   assert.match(byId("compare-tbody").html, /1 BRAM/);
+  assert.doesNotMatch(byId("compare-tbody").html, /0 BRAM/);
   assert.match(byId("detail-thead").html, />BRAM</);
   assert.deepEqual(trend(), [80.0, 100.0]);
+  const metric = byId("trend-metric-select");
+  metric.value = "brams";
+  metric.listeners.change();
+  assert.deepEqual(trend(), [null, 1]);
 });
 
 test("selecting an earlier commit re-renders KPIs, trend, comparison, tabs, and links from that run's perspective", async () => {

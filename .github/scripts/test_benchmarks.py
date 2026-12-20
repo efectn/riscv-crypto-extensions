@@ -163,7 +163,28 @@ class PagesTests(unittest.TestCase):
             self.assertEqual(loaded["rows"][0]["target"], "gowin")
             self.assertEqual(loaded["rows"][0]["id"], "aes_crypto_unit")
             self.assertEqual(loaded["rows"][0]["brams"], 1)
-            self.assertEqual(loaded["rows"][1]["brams"], 0)
+            self.assertNotIn("brams", loaded["rows"][1])
+
+    def test_synthesis_history_compares_across_reporting_changes(self):
+        comparison = {"yosys": "Yosys 0.66", "sv2v": "sv2v v0.0.12",
+                      "target": "gowin", "configuration": ["gowin"]}
+        current = {**comparison, "measurement_method": "yosys-abc9-v1",
+                   "workload_inputs": {"run_yosys.py": "current runner"}}
+        expected_id = build_pages.comparison_id(current, "synthesis")
+        legacy = {**comparison, "workload_inputs": {
+            "run_yosys.py": "5add943b5c63b5299614a869adcc40bc8ad6a09fc6312ded386e821c57fd6c62"}}
+        old = {"run_url": "old", "suites": {"synthesis": {
+            "kind": "synthesis", "comparison": legacy, "comparison_id": "archived"}}}
+        new = {"run_url": "new", "suites": {}}
+        suite = build_pages.merge_history([old], new, 20)[0]["suites"]["synthesis"]
+        self.assertEqual(suite["comparison_id"], expected_id)
+        self.assertEqual(suite["comparison"], legacy)
+        for change in ({"yosys": "other Yosys"}, {"sv2v": "other sv2v"}, {"target": "xc7"},
+                       {"configuration": ["gowin", "different settings"]},
+                       {"measurement_method": "yosys-abc9-v2"}):
+            self.assertNotEqual(build_pages.comparison_id({**current, **change}, "synthesis"), expected_id)
+        unknown = {**legacy, "workload_inputs": {"run_yosys.py": "unknown runner"}}
+        self.assertNotEqual(build_pages.comparison_id(unknown, "synthesis"), expected_id)
 
 
 if __name__ == "__main__":

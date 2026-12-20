@@ -518,6 +518,7 @@
         const scopeRows = latestRows.map((row) => comparableRow(run, row));
         if (scopeRows.some((row) => row == null)) return null;
         if (kind === "synthesis") {
+          if (metric === "brams" && scopeRows.some((row) => row.brams == null)) return null;
           if (metric === "luts" || metric === "ffs" || metric === "brams") {
             return scopeRows.reduce((acc, x) => acc + (x[metric] || 0), 0);
           }
@@ -633,7 +634,8 @@
         const cells = perCommit.map((c) => {
           if (!c) return `<td class="num delta-flat">—</td>`;
           const fmax = c.fmax_mhz != null ? `${fmtDec(c.fmax_mhz, 1)} MHz` : "—";
-          return `<td class="num"><div class="cell-stack"><span>${fmax}</span><small>${fmtInt(c.luts)} LUT · ${fmtInt(c.ffs)} FF · ${fmtInt(c.brams ?? 0)} BRAM</small></div></td>`;
+          const bram = c.brams == null ? "" : ` · ${fmtInt(c.brams)} BRAM`;
+          return `<td class="num"><div class="cell-stack"><span>${fmax}</span><small>${fmtInt(c.luts)} LUT · ${fmtInt(c.ffs)} FF${bram}</small></div></td>`;
         }).join("");
         const latestCell = perCommit[perCommit.length - 1];
         const prevCell = perCommit.slice(0, -1).reverse().find((cell) => cell != null);
@@ -712,7 +714,7 @@
         <td class="num">${fmtInt(r.ffs)}</td>
         <td class="num">${fmtInt(r.muxes)}</td>
         <td class="num">${fmtInt(r.carries)}</td>
-        <td class="num">${fmtInt(r.brams ?? 0)}</td>
+        <td class="num">${fmtInt(r.brams)}</td>
         <td class="num">${fmtInt(r.depth)}</td>
         <td class="num">${fmtDec(r.delay_ns, 3)}</td>
         <td class="num"><span class="speedup">${fmtDec(r.fmax_mhz, 1)}</span></td>
