@@ -40,16 +40,15 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         end
     end
 
-    // Retiring result belongs to the stored unit even when a new instruction dispatches on the same edge.
-    always_comb begin
-        result_o       = 32'd0;
-        result_valid_o = 1'b0;
+    // Retiring result belongs to the stored one-hot unit even when a new instruction dispatches on the same edge.
+    logic [UNIT_NUM-1:0] unit_active;
+    assign unit_active    = unit_sel_q & unit_valids;
+    assign result_valid_o = |unit_active;
 
+    always_comb begin
+        result_o = 32'd0;
         for (int i = 0; i < UNIT_NUM; i++) begin
-            if (unit_sel_q[i] && unit_valids[i]) begin
-                result_o       = unit_results[i];
-                result_valid_o = 1'b1;
-            end
+            result_o |= {32{unit_active[i]}} & unit_results[i];
         end
     end
 
