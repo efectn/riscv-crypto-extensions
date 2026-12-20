@@ -41,14 +41,19 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 └── README.md
 ```
 
-## AES & SM4 Implementations (`AES_IMPL`, `SM4_IMPL`)
+## Configurable Unit Implementations (`AES_IMPL`, `SM4_IMPL`, `CLMUL_IMPL`)
 
-`aes_crypto_unit` and `shangmi_crypto_unit` each support four compile-time 2-cycle backends selected via `AES_IMPL` and `SM4_IMPL` (passed to `make test`, `make cv32e40x-build`, and `make synth`):
+`aes_crypto_unit`, `shangmi_crypto_unit`, and `clmul_unit` support compile-time 2-cycle backends selected via `AES_IMPL`, `SM4_IMPL`, and `CLMUL_IMPL` (passed to `make test`, `make cv32e40x-build`, and `make synth`):
 
-- `bram_tbox` *(default)*: 512×32 synchronous BRAM T-box loaded via `$readmemh` (`aes_tbox.hex` / `sm4_tbox.hex`; note BRAM CPA/DPA side-channel leakage).
-- `lut_case`: combinational S-box in Stage 0 (`aes_sbox.sv` / `sm4_sbox.sv`), linear layer (`MixColumn` / `L`,`L'`) in Stage 1.
-- `lut_tbox`: input byte latched in Stage 0, 512×32 combinational T-box in Stage 1.
-- `canright`: Canright composite-field S-box in GF(((2^2)^2)^2) split across Stage 0 and Stage 1 (0 BRAM, algebraic).
+- **AES & SM4 (`AES_IMPL`, `SM4_IMPL`):**
+  - `bram_tbox` *(default)*: 512×32 synchronous BRAM T-box loaded via `$readmemh` (`aes_tbox.hex` / `sm4_tbox.hex`; note BRAM CPA/DPA side-channel leakage).
+  - `lut_case`: combinational S-box in Stage 0 (`aes_sbox.sv` / `sm4_sbox.sv`), linear layer (`MixColumn` / `L`,`L'`) in Stage 1.
+  - `lut_tbox`: input byte latched in Stage 0, 512×32 combinational T-box in Stage 1.
+  - `canright`: Canright composite-field S-box in GF(((2^2)^2)^2) split across Stage 0 and Stage 1 (0 BRAM, algebraic).
+- **CLMUL (`CLMUL_IMPL`):**
+  - `karatsuba` *(default)*: 16-bit leaf parallel Karatsuba (Stage 0: `L`, `H`, `M` 16×16 sub-products; Stage 1: XOR combine).
+  - `reverse`: bit-reversed narrow half-multiplier (computes only lower 32 product bits).
+  - `baseline`: classical 32×16 (Stage 0) + 32×16 (Stage 1).
 
 ### Gowin Synthesis Comparison (Yosys / ABC9 pre-P&R)
 
@@ -70,9 +75,18 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 | `lut_tbox` | 592 | 80 | 0 | 106.0 | 71.3 | 35.8 |
 | `canright` | 561 | 84 | 0 | 86.3 | 68.8 | 36.9 |
 
+**CLMUL (`CLMUL_IMPL`, with `AES_IMPL=bram_tbox`, `SM4_IMPL=bram_tbox`):**
+
+| `CLMUL_IMPL` | CLMUL LUT | CLMUL FF | CLMUL Fmax (MHz) | `crypto_coprocessor` LUT | `crypto_coprocessor` Fmax (MHz) |
+|---|---:|---:|---:|---:|---:|
+| `karatsuba` *(default)* | 849 | 128 | 161.1 | 3460 | 79.1 |
+| `reverse` | 492 | 99 | 114.3 | 4657 | 80.8 |
+| `baseline` | 797 | 130 | 110.2 | 3915 | 79.0 |
+
 ```sh
 make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=gowin AES_IMPL=bram_tbox
 make synth SYNTH_TOP=shangmi_crypto_unit FPGA_TARGET=gowin SM4_IMPL=bram_tbox
+make synth SYNTH_TOP=clmul_unit FPGA_TARGET=gowin CLMUL_IMPL=karatsuba
 ```
 
 ## To-do List:
@@ -134,6 +148,7 @@ make synth SYNTH_TOP=shangmi_crypto_unit FPGA_TARGET=gowin SM4_IMPL=bram_tbox
         - [ ] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
             - [x] Add alternative implementations for AES and choose T-BOX BRAM as default, since it is the fastest and smallest implementation for FPGA
             - [x] Add altenative implementations for ShangMi crypto unit
+            - [x] Add alternative implementations for CLMUL unit
 
 ## Future Todo:
 

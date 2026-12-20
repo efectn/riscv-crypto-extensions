@@ -1,17 +1,22 @@
 # Yosys FPGA synthesis target (supported: gowin, xc7, xcu, xcup, ecp5, ice40_hx, ice40_up)
 FPGA_TARGET ?= gowin
 SYNTH_TOP ?= aes_crypto_unit
-# AES / SM4 S-box/T-box implementations (supported: bram_tbox, lut_case, lut_tbox, canright)
+# AES / SM4 / CLMUL implementations
 AES_IMPL ?= bram_tbox
 AES_IMPLS := bram_tbox lut_case lut_tbox canright
 SM4_IMPL ?= bram_tbox
 SM4_IMPLS := bram_tbox lut_case lut_tbox canright
+CLMUL_IMPL ?= karatsuba
+CLMUL_IMPLS := karatsuba reverse baseline
 
 ifeq ($(filter $(AES_IMPL),$(AES_IMPLS)),)
 $(error Unknown AES_IMPL: $(AES_IMPL) (supported: $(AES_IMPLS)))
 endif
 ifeq ($(filter $(SM4_IMPL),$(SM4_IMPLS)),)
 $(error Unknown SM4_IMPL: $(SM4_IMPL) (supported: $(SM4_IMPLS)))
+endif
+ifeq ($(filter $(CLMUL_IMPL),$(CLMUL_IMPLS)),)
+$(error Unknown CLMUL_IMPL: $(CLMUL_IMPL) (supported: $(CLMUL_IMPLS)))
 endif
 
 SIM := verilator
@@ -89,6 +94,7 @@ VERILOG_SOURCES := $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv \
     $(RTL_DIR)/crypto_datapath.sv \
     $(RTL_DIR)/crypto_coprocessor.sv
 else
+EXTRA_SOURCES_clmul_unit := units/misc/clmul_cores.sv
 EXTRA_SOURCES_aes_crypto_unit := units/misc/aes_mixcolumn.sv units/misc/aes_sbox.sv \
     units/misc/aes_sbox_canright.sv units/misc/aes_tbox.sv units/misc/aes_tbox_bram.sv \
     units/misc/aes_cores.sv
@@ -126,14 +132,21 @@ else ifeq ($(SM4_IMPL),canright)
 SM4_DEFINES += -DSM4_IMPL_CANRIGHT
 endif
 
-SIM_BUILD := $(BUILD_DIR)/sim_$(TEST)$(if $(filter-out bram_tbox,$(AES_IMPL)),_aes_$(AES_IMPL))$(if $(filter-out bram_tbox,$(SM4_IMPL)),_sm4_$(SM4_IMPL))$(if $(filter 1,$(WAVES)),_waves)
+CLMUL_DEFINES :=
+ifeq ($(CLMUL_IMPL),reverse)
+CLMUL_DEFINES += -DCLMUL_IMPL_REVERSE
+else ifeq ($(CLMUL_IMPL),baseline)
+CLMUL_DEFINES += -DCLMUL_IMPL_BASELINE
+endif
+
+SIM_BUILD := $(BUILD_DIR)/sim_$(TEST)$(if $(filter-out bram_tbox,$(AES_IMPL)),_aes_$(AES_IMPL))$(if $(filter-out bram_tbox,$(SM4_IMPL)),_sm4_$(SM4_IMPL))$(if $(filter-out karatsuba,$(CLMUL_IMPL)),_clmul_$(CLMUL_IMPL))$(if $(filter 1,$(WAVES)),_waves)
 COCOTB_RESULTS_FILE := $(BUILD_DIR)/results_$(TEST).xml
 WAVE_FILE := $(WAVE_DIR)/$(TEST).fst
 export PYTHONPATH := $(TB_DIR):$(PYTHONPATH)
 export COCOTB_RESOLVE_X := ZEROS
 
 EXTRA_ARGS := -Wall -Wno-UNUSEDPARAM --timescale 1ns/1ps
-EXTRA_ARGS += -I$(RTL_DIR)/common -I$(RTL_DIR)/units $(AES_DEFINES) $(SM4_DEFINES)
+EXTRA_ARGS += -I$(RTL_DIR)/common -I$(RTL_DIR)/units $(AES_DEFINES) $(SM4_DEFINES) $(CLMUL_DEFINES)
 
 ifeq ($(WAVES),1)
 EXTRA_ARGS += --trace --trace-fst --trace-structs
@@ -153,7 +166,7 @@ cv32e40x-build:
 	@test -f $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv || { echo "CV32E40X sources missing; run: git submodule update --init --recursive"; exit 1; }
 	@mkdir -p "$(CV32_BUILD)"
 	$(SIM) --cc --exe --build -j $(VERILATOR_JOBS) --trace -Wno-fatal \
-		--top-module cv32e40x_top --Mdir "$(CV32_BUILD)" $(AES_DEFINES) $(SM4_DEFINES) \
+		--top-module cv32e40x_top --Mdir "$(CV32_BUILD)" $(AES_DEFINES) $(SM4_DEFINES) $(CLMUL_DEFINES) \
 		$(CV32_SOURCES) $(CRYPTO_SOURCES) $(RTL_DIR)/cv32e40x_top.sv $(PWD)/sim_model/main.cpp
 
 cv32e40x-run:
@@ -230,19 +243,19 @@ benchmark-mcuboot: cv32e40x-build
 	python3 tb/benchmarks/mcuboot/run.py bench
 
 synth:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) $(SYNTH_TOP)
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) $(SYNTH_TOP)
 
 synth-2cycle:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) 2cycle
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) 2cycle
 
 synth-units:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --summary-only units
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) --summary-only units
 
 synth-top:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) cv32e40x_top
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) cv32e40x_top
 
 synth-all:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --summary-only all
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) --summary-only all
 
 wave:
 	@if [ -f $(WAVE_FILE) ]; then gtkwave $(WAVE_FILE); else echo "$(WAVE_FILE) not found. Run: make test TEST=$(TEST) WAVES=1"; fi
@@ -272,7 +285,7 @@ list:
 	@echo "  make benchmark-wolfboot  # run wolfBoot Secure Boot & OTA benchmarks"
 	@echo "  make test-mcuboot  # run MCUboot RV32 Zkn security & power-fail tests"
 	@echo "  make benchmark-mcuboot  # run MCUboot Secure Boot & OTA benchmarks"
-	@echo "  make synth [SYNTH_TOP=aes_crypto_unit] [FPGA_TARGET=$(FPGA_TARGET)] [AES_IMPL=$(AES_IMPL)] [SM4_IMPL=$(SM4_IMPL)]  # sv2v + Yosys FPGA synthesis & timing"
+	@echo "  make synth [SYNTH_TOP=aes_crypto_unit] [FPGA_TARGET=$(FPGA_TARGET)] [AES_IMPL=$(AES_IMPL)] [SM4_IMPL=$(SM4_IMPL)] [CLMUL_IMPL=$(CLMUL_IMPL)]  # sv2v + Yosys FPGA synthesis & timing"
 	@echo "  make synth-2cycle [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize 2-cycle units (AES, CLMUL, SM4)"
 	@echo "  make synth-units [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize all 7 functional units"
 	@echo "  make synth-top [FPGA_TARGET=$(FPGA_TARGET)]  # synthesize full cv32e40x_top (core + coprocessor)"
