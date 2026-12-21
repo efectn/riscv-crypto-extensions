@@ -1,8 +1,7 @@
-module crypto_controller import cv32e40x_pkg::*; import rv32_crypto_pkg::*; #(
-  parameter int unsigned OP_WIDTH = 4,
-  parameter int unsigned AUX_WIDTH = 5,
-  parameter int unsigned X_ID_WIDTH = 4,
-  parameter int unsigned UNIT_NUM = 7
+module crypto_controller #(
+  parameter int unsigned X_ID_WIDTH  = 4,
+  parameter int unsigned UNIT_NUM    = 7,
+  parameter int unsigned QUEUE_DEPTH = 2
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -11,11 +10,11 @@ module crypto_controller import cv32e40x_pkg::*; import rv32_crypto_pkg::*; #(
     input  logic                  issue_valid_i,
     input  logic [X_ID_WIDTH-1:0] issue_id_i,
     input  logic [4:0]            issue_rd_i,
+    input  logic [UNIT_NUM-1:0]   issue_unit_sel_i,
     input  logic                  decoder_illegal_i,
 
     output logic                  issue_ready_o,
     output logic                  issue_accept_o,
-    output logic                  issue_writeback_o,
 
     // XIF commit interface
     input  logic                  commit_valid_i,
@@ -28,127 +27,87 @@ module crypto_controller import cv32e40x_pkg::*; import rv32_crypto_pkg::*; #(
     output logic                  result_valid_o,
     output logic [4:0]            result_rd_o,
     output logic                  result_we_o,
+    output logic [X_ID_WIDTH-1:0] result_id_o,
 
     // Datapath interface
-    input  logic result_valid_i, // from datapath
+    input  logic                  result_valid_i,     // valid of retiring head unit from datapath
 
-    output logic dispatch_o,         // to datapath
-    output logic consumer_ready_o,   // to datapath
-    output logic flush_o             // to datapath
+    output logic [UNIT_NUM-1:0]   retire_unit_sel_o,  // one-hot unit of FIFO head
+    output logic                  dispatch_o,         // to datapath
+    output logic                  consumer_ready_o,   // to datapath
+    output logic [UNIT_NUM-1:0]   unit_flush_o        // per-unit synchronous flush to datapath
 );
-    controller_state_t state_q;
-    controller_state_t state_d;
+    logic queue_full;
+    logic head_not_killed;
+    logic head_committed;
+    logic [X_ID_WIDTH-1:0] head_id;
+    logic [4:0] head_rd;
+    logic [UNIT_NUM-1:0] head_unit_sel;
+    logic [UNIT_NUM-1:0] unit_busy_q;
+    logic retire_fire;
 
-    logic committed_q;
-    logic committed_d;
+    // set several xif and datapath signals based on the head entry of the FIFO
+    assign result_we_o       = head_not_killed;
+    assign retire_unit_sel_o = head_not_killed ? head_unit_sel : '0;
+    assign result_id_o       = head_not_killed ? head_id : '0;
+    assign result_rd_o       = head_not_killed ? head_rd : '0;
+    assign result_valid_o    = head_committed && result_valid_i; // valid_i comes from the datapath 
+    assign consumer_ready_o  = head_committed && result_ready_i; // ready_i comes from xif
+    assign retire_fire       = result_valid_o && result_ready_i; // the result is ready to go when the head is valid and the datapath is ready to accept it
 
-    logic [X_ID_WIDTH-1:0] issue_id_q;
-    logic [4:0] result_rd_q;
-
-    logic issue_commit_match;
-    logic run_commit_match;
-    logic run_commit_kill;
-    logic run_commit_ok;
-
-    assign issue_commit_match = commit_valid_i && (commit_id_i == issue_id_i);
-    assign run_commit_match   = commit_valid_i && (commit_id_i == issue_id_q);
-    assign run_commit_kill    = !committed_q && run_commit_match && commit_kill_i;
-    assign run_commit_ok      = !committed_q && run_commit_match && !commit_kill_i;
-
-    always_ff @(posedge clk_i or negedge rst_ni) begin
+    // set issue_ready_o when we have illegal instruction (to set accept_o 1 no matter what other stuff are) 
+    // and when we can retire a result, check sel_i and busy matching except the head one which will already get retired on this edge
+    // and when we wont retire a result, check if queue is not full and such unit is not busy
+    always_comb begin
         if (!rst_ni) begin
-            state_q     <= CONTROLLER_IDLE;
-            committed_q <= 1'b0;
-            result_rd_q <= 5'd0;
-            issue_id_q  <= {X_ID_WIDTH{1'b0}};
+            issue_ready_o = 1'b0;
+        end else if (decoder_illegal_i) begin
+            // Let the core receive the rejection even when the FIFO is full.
+            issue_ready_o = 1'b1;
+        end else if (retire_fire) begin
+            issue_ready_o = (issue_unit_sel_i & unit_busy_q & ~head_unit_sel) == '0;
         end else begin
-            state_q     <= state_d;
-            committed_q <= committed_d;
-
-            if (dispatch_o) begin
-                result_rd_q <= issue_rd_i;
-                issue_id_q  <= issue_id_i;
-            end
+            issue_ready_o = !queue_full && ((issue_unit_sel_i & unit_busy_q) == '0);
         end
     end
 
-    always_comb begin
-        state_d     = state_q;
-        committed_d = committed_q;
+    // only reject the issue when the instruction is illegal or the queue is full and the unit is busy
+    assign issue_accept_o = issue_valid_i && issue_ready_o && !decoder_illegal_i;
 
-        dispatch_o         = 1'b0;
-        consumer_ready_o   = 1'b0;
-        flush_o            = 1'b0;
-        issue_accept_o     = 1'b0;
-        issue_writeback_o  = 1'b0;
-        result_valid_o     = 1'b0;
-        result_we_o        = 1'b0;
-        result_rd_o        = '0;
+    // if we get commit kill message of the same issue at the same cycle, do not dispatch the unit
+    assign dispatch_o = issue_accept_o && !(commit_valid_i && commit_kill_i && (commit_id_i == issue_id_i));
 
-        case (state_q)
-            CONTROLLER_IDLE: begin
-                if (issue_valid_i && !decoder_illegal_i) begin
-                    issue_accept_o    = 1'b1;
-                    issue_writeback_o = 1'b1;
-
-                    if (issue_commit_match && commit_kill_i) begin
-                        state_d     = CONTROLLER_IDLE;
-                        committed_d = 1'b0;
-                    end else begin
-                        state_d            = CONTROLLER_RUN;
-                        dispatch_o         = 1'b1;
-                        committed_d        = issue_commit_match;
-                    end
-                end
-            end
-
-            CONTROLLER_RUN: begin
-                result_valid_o   = result_valid_i && committed_q;
-                consumer_ready_o = result_ready_i && committed_q;
-                result_rd_o      = result_rd_q;
-                result_we_o      = 1'b1;
-
-                // go back to IDLE step in case of commit kill
-                if (run_commit_kill) begin
-                    flush_o     = 1'b1;
-                    state_d     = CONTROLLER_IDLE;
-                    committed_d = 1'b0;
-                end else begin
-                    // let commited_q be 1 next cycle
-                    if (run_commit_ok) begin
-                        committed_d = 1'b1;
-                    end
-
-                    // consume the result
-                    if (result_valid_o && result_ready_i) begin
-                        state_d     = CONTROLLER_IDLE;
-                        committed_d = 1'b0;
-
-                        // accept a new issue if available
-                        if (issue_valid_i && !decoder_illegal_i) begin
-                            issue_accept_o    = 1'b1;
-                            issue_writeback_o = 1'b1;
-
-                            if (issue_commit_match && commit_kill_i) begin
-                                state_d     = CONTROLLER_IDLE;
-                                committed_d = 1'b0;
-                            end else begin
-                                state_d            = CONTROLLER_RUN;
-                                dispatch_o         = 1'b1;
-                                committed_d        = issue_commit_match;
-                            end
-                        end
-                    end
-                end
-            end
-
-            default: begin
-                state_d     = CONTROLLER_IDLE;
-                committed_d = 1'b0;
-            end
-        endcase
+    always_ff @(posedge clk_i or negedge rst_ni) begin
+        if (!rst_ni) begin
+            unit_busy_q <= '0;
+        end else begin
+            unit_busy_q <= (unit_busy_q 
+                & ~(unit_flush_o | (retire_fire ? head_unit_sel : '0))) // clear the busy bit of the retiring unit or the flushed unit
+                | (dispatch_o ? issue_unit_sel_i : '0); // mark dispatched unit as busy
+        end
     end
 
-    // Ready to accept a new issue when IDLE, or in RUN on the retiring edge of a committed result.
-    assign issue_ready_o = rst_ni && ((state_q == CONTROLLER_IDLE) || ((state_q == CONTROLLER_RUN) && result_valid_i && committed_q && result_ready_i));
+    crypto_issue_queue #(
+        .X_ID_WIDTH(X_ID_WIDTH),
+        .UNIT_NUM(UNIT_NUM),
+        .QUEUE_DEPTH(QUEUE_DEPTH)
+    ) u_issue_queue (
+        .clk_i(clk_i),
+        .rst_ni(rst_ni),
+        .push_i(dispatch_o),
+        .issue_id_i(issue_id_i),
+        .issue_rd_i(issue_rd_i),
+        .issue_unit_sel_i(issue_unit_sel_i),
+        .full_o(queue_full),
+        .commit_valid_i(commit_valid_i),
+        .commit_id_i(commit_id_i),
+        .commit_kill_i(commit_kill_i),
+        .unit_flush_o(unit_flush_o),
+        .retire_i(retire_fire),
+        .head_not_killed_o(head_not_killed), // head_not_killed is used to gate result transfer to the core
+        .head_committed_o(head_committed),
+        .head_id_o(head_id),
+        .head_rd_o(head_rd),
+        .head_unit_sel_o(head_unit_sel)
+    );
 endmodule

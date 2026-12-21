@@ -176,7 +176,7 @@ async def check_word(dut, instr, expected_name=None):
         "rd_o": (instr >> 7) & 31,
         "aux_o": aux,
         "op_o": op,
-        "unit_sel_o": unit,
+        "unit_sel_o": 0 if unit == INVALID else 1 << unit,
         "is_illegal_o": int(unit == INVALID),
         "is_rori_o": int(name == "RORI"),
     }

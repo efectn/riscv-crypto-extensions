@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           for test_name in bitmap_unit nist_hash_unit shangmi_hash_unit aes_crypto_unit \
-              shangmi_crypto_unit clmul_unit xperm_unit decoder datapath controller coprocessor
+              shangmi_crypto_unit clmul_unit xperm_unit fifo_ctrl decoder datapath controller coprocessor
           do
             echo "::group::Cocotb $test_name"
             make test TEST="$test_name"

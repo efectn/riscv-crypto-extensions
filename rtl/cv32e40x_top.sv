@@ -1,4 +1,6 @@
-module cv32e40x_top import cv32e40x_pkg::*; (
+module cv32e40x_top import cv32e40x_pkg::*; #(
+    parameter int unsigned CRYPTO_QUEUE_DEPTH = 2
+) (
     input logic clk_i,
     input logic rst_ni,
 
@@ -119,7 +121,9 @@ module cv32e40x_top import cv32e40x_pkg::*; (
         .wu_wfe_i                 (1'b0)
     );
 
-    crypto_coprocessor crypto_coprocessor_i (
+    crypto_coprocessor #(
+        .QUEUE_DEPTH(CRYPTO_QUEUE_DEPTH)
+    ) crypto_coprocessor_i (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
 

@@ -1,8 +1,9 @@
 module crypto_coprocessor import rv32_crypto_pkg::*; #(
-  parameter int unsigned OP_WIDTH = 4,
-  parameter int unsigned AUX_WIDTH = 5,
-  parameter int unsigned X_ID_WIDTH = 4,
-  parameter int unsigned UNIT_NUM = 7
+  parameter int unsigned OP_WIDTH    = 4,
+  parameter int unsigned AUX_WIDTH   = 5,
+  parameter int unsigned X_ID_WIDTH  = 4,
+  parameter int unsigned UNIT_NUM    = 7,
+  parameter int unsigned QUEUE_DEPTH = 2
 ) (
     input logic clk_i,
     input logic rst_ni,
@@ -33,15 +34,16 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
     logic [4:0] rs2, rd;
     logic [AUX_WIDTH-1:0] aux;
     logic [OP_WIDTH-1:0] op;
-    crypto_decoder_unit_sel_e unit_sel_decoder;
-    logic [UNIT_NUM-1:0] unit_sel_onehot;
+    logic [UNIT_NUM-1:0] unit_sel;
+    logic [UNIT_NUM-1:0] retire_unit_sel;
+    logic [UNIT_NUM-1:0] unit_flush;
     logic decoder_illegal;
     logic is_rori; // rori is the only instruction using immediate during execution, so we only pass it as rs2 instead of another logic handling immediates
     logic datapath_result_valid;
-    logic dispatch, consumer_ready, flush;
+    logic dispatch, consumer_ready;
 
     // Define the decoder
-    crypto_decoder decoder_i (
+    crypto_decoder #(.UNIT_NUM(UNIT_NUM)) decoder_i (
         .instr_i(issue_instr_i),
         /* verilator lint_off PINCONNECTEMPTY */
         .rs1_o( ), // not used for now
@@ -49,13 +51,17 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
         .rd_o(rd),
         .aux_o(aux),
         .op_o(op),
-        .unit_sel_o(unit_sel_decoder),
+        .unit_sel_o(unit_sel),
         .is_illegal_o(decoder_illegal),
         .is_rori_o(is_rori)
     );
 
     // Define the controller
-    crypto_controller controller_i (
+    crypto_controller #(
+        .X_ID_WIDTH(X_ID_WIDTH),
+        .UNIT_NUM(UNIT_NUM),
+        .QUEUE_DEPTH(QUEUE_DEPTH)
+    ) controller_i (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
 
@@ -63,9 +69,9 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
         .issue_valid_i(issue_valid_i),
         .issue_id_i(issue_id_i),
         .issue_rd_i(rd),
+        .issue_unit_sel_i(unit_sel),
         .issue_ready_o(issue_ready_o),
         .issue_accept_o(issue_accept_o),
-        .issue_writeback_o(issue_writeback_o),
 
         .decoder_illegal_i(decoder_illegal),
 
@@ -79,18 +85,24 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
         .result_valid_o(result_valid_o),
         .result_rd_o(result_rd_o),
         .result_we_o(result_we_o),
+        .result_id_o(result_id_o),
 
         // datapath -> controller
         .result_valid_i(datapath_result_valid),
 
         // controller -> datapath
+        .retire_unit_sel_o(retire_unit_sel),
         .dispatch_o(dispatch),
         .consumer_ready_o(consumer_ready),
-        .flush_o(flush)
+        .unit_flush_o(unit_flush)
     );
 
     // Define the datapath
-    crypto_datapath datapath_i (
+    crypto_datapath #(
+        .OP_WIDTH(OP_WIDTH),
+        .AUX_WIDTH(AUX_WIDTH),
+        .UNIT_NUM(UNIT_NUM)
+    ) datapath_i (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
 
@@ -98,22 +110,20 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
         .rs2_i(is_rori ? {27'b0, rs2} : issue_rs2_i), // rori is edge case
         .op_i(op),
         .aux_i(aux),
-        .x_id_i(issue_id_i), // comes from XIF issue interface
-        .unit_sel_i(unit_sel_onehot), // datapath needs one-hotted unit selection
+        .unit_sel_i(unit_sel),
 
         // controller -> datapath
         .dispatch_i(dispatch),
+        .retire_unit_sel_i(retire_unit_sel),
         .consumer_ready_i(consumer_ready),
-        .flush_i(flush),
+        .unit_flush_i(unit_flush),
 
         // datapath -> controller
-        .result_valid_o(datapath_result_valid), // valid_o is gated with committed_q in RUN state at controller
+        .result_valid_o(datapath_result_valid),
 
         // XIF result interface
-        .x_id_o(result_id_o),
         .result_o(result_data_o)
     );
 
-    // Conver the decoder unit sel to one-hot encoding
-    assign unit_sel_onehot = decoder_illegal ? {UNIT_NUM{1'b0}} : (1 << unit_sel_decoder);
+    assign issue_writeback_o = issue_accept_o;
 endmodule

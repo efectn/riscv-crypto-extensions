@@ -6,9 +6,9 @@ Repository context and working rules for coding agents. Run commands from the re
 
 Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog as a coprocessor to **CV32E40X**, connected through **CV-X-IF**. Verify instruction semantics with Cocotb and ACT4 tests against Sail, then evaluate algorithms and application workloads on the integrated Verilator model.
 
-- Current architecture: RV32, seven functional units, one outstanding coprocessor instruction.
+- Current architecture: RV32, seven functional units, multi-outstanding across distinct functional units (configurable in-order metadata/commit queue, default `QUEUE_DEPTH=2`, max 1 instruction per unit).
 - Existing workloads: standalone algorithms (AES, SHA-256, SHA-512, SM3, SM4, ChaCha20), **BearSSL** (functional tests, primitive benchmarks, TLS 1.2 RSA-1024 loopback), **Mbed TLS 4.3 / TF-PSA-Crypto** (functional tests, primitive benchmarks, TLS 1.2 & TLS 1.3 PSK loopback), **wolfSSL / wolfCrypt** (functional tests, primitive benchmarks including SM3/SM4/CCM/PBKDF2/DRBG/Ed25519, TLS 1.2/1.3 loopback including `TLS_SM4_GCM_SM3`, and DTLS 1.3 loopback), **wolfBoot** (secure boot integrity/authenticity security tests and encrypted external-flash OTA benchmarks), and **MCUboot** (end-to-end `boot_go` security/anti-rollback/revert/power-fail tests and Swap-Using-Move vs Overwrite-Only benchmarks with AES-KW/ECIES-P256), sharing common RV32 `Zkn` (`tb/benchmarks/common/rv32_zkn/`) and `Zks` (`tb/benchmarks/common/rv32_zks/`) cores.
-- Future work includes `Zkr`, FPGA implementation, multiple outstanding instructions, CVA6, and RV64. Do not assume these features exist.
+- Future work includes `Zkr`, FPGA implementation, same-unit pipelining (Phase 2), CVA6, and RV64. Do not assume these features exist.
 - Treat executable RTL, Makefile recipes, and runner scripts as the source of truth for current behavior. README roadmap items and command descriptions can lag behind implementation.
 
 ## Working Rules and Change Boundaries
@@ -29,10 +29,12 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | --- | --- |
 | `rtl/common/rv32_crypto_pkg.sv` | Operation enums, unit indices, widths, and FSM definitions |
 | `rtl/common/rv32_utils_pkg.sv` | Shared RTL helper functions |
+| `rtl/common/fifo_ctrl.sv` | Circular synchronous FIFO slot control with one-hot head/tail and per-slot occupancy |
 | `rtl/units/` | Seven functional units; AES/SM4 helpers in `misc/` |
 | `rtl/crypto_decoder.sv` | Instruction legality, operation, operand fields, auxiliary values, and unit selection |
-| `rtl/crypto_controller.sv` | Issue, commit, dispatch, and result handshake control |
-| `rtl/crypto_datapath.sv` | Instruction metadata, dispatch, unit wiring, and result selection |
+| `rtl/crypto_issue_queue.sv` | In-order instruction metadata, commit/kill tracking, and per-unit flush |
+| `rtl/crypto_controller.sv` | Issue, dispatch, unit occupancy, and result handshakes |
+| `rtl/crypto_datapath.sv` | Operand staging, dispatch, unit wiring, and result selection |
 | `rtl/crypto_coprocessor.sv` | Decoder/controller/datapath integration |
 | `rtl/cv32e40x_top.sv` | Core configuration and CV-X-IF integration |
 | `sim_model/` | C++ simulator, bare-metal startup, and firmware linker script |
@@ -83,24 +85,24 @@ All instructions are decoded in `rtl/crypto_decoder.sv`.
 
 ### Core and controller
 
-- `rtl/cv32e40x_top.sv` instantiates `cv32e40x_core` with `M_EXT=M`, `A_EXT=A_NONE`, `B_EXT=B_NONE`, `X_EXT=1`, and `NUM_MHPMCOUNTERS=1`; boot address is `0x100`, initial trap-vector address is `0x0`.
-- The controller has two states: `CONTROLLER_IDLE` and `CONTROLLER_RUN`, plus a `committed_q` flag. A legal issue that is not immediately killed starts the selected functional unit speculatively on the issue cycle and enters `CONTROLLER_RUN` (`committed_q` is set on same-cycle or delayed non-kill commit).
-- **Only one crypto instruction may be outstanding.** With reset released, issue is ready in `CONTROLLER_IDLE` or in `CONTROLLER_RUN` on the retiring edge of a committed result (`result_valid_i && committed_q && result_ready_i`). The controller can replace the retiring instruction on that edge, skipping the IDLE cycle.
-- AES, SM4, and CLMUL use a two-state FSM (`IDLE`, `STAGE1`) with stage 0 running combinationally on the issue edge and stage 1 completing in the second cycle. This does not mean the integrated instruction takes two cycles: commit timing, dispatch, result transfer, and controller turnaround also affect latency and throughput.
+- `rtl/cv32e40x_top.sv` instantiates `cv32e40x_core` with `M_EXT=M`, `A_EXT=A_NONE`, `B_EXT=B_NONE`, `X_EXT=1`, and `NUM_MHPMCOUNTERS=1` (exposing `CRYPTO_QUEUE_DEPTH`, default `2`); boot address is `0x100`, initial trap-vector address is `0x0`.
+- `crypto_issue_queue` tracks in-flight instructions in a parameterizable in-order metadata/commit FIFO (`QUEUE_DEPTH`, default `2`). Each entry stores `(x_id, rd, unit_sel, committed, killed)`, and the FIFO tracks which slots are occupied. A legal issue that is not immediately killed dispatches speculatively to the selected functional unit and pushes an entry into the FIFO (`committed` is set on same-cycle or delayed associative non-kill commit).
+- **Multi-outstanding across distinct units (Phase 1):** Multiple instructions targeting different functional units may execute concurrently, with at most one in-flight instruction per unit (tracked via registered `unit_busy_q`). `fifo_ctrl` advances one-hot head and tail pointers for the issue queue. The crypto controller uses the queue head and unit occupancy to decide when to issue and retire. With reset released, issue is ready when the instruction is illegal (rejected without allocating a slot) or when the FIFO has space and the target unit is not busy (including retiring-edge reuse of both the FIFO slot and the retiring unit).
+- Results retire strictly in issue order from the FIFO head (`retire_unit_sel_o` selects the head unit directly without an output data FIFO). AES, SM4, and CLMUL use a two-state FSM (`IDLE`, `STAGE1`), and the four single-cycle units share a 1-cycle input latch (`reg_*_q` with `reg_unit_sel_q`) in `crypto_datapath.sv` for 2-cycle aligned latency and `fmax`.
 
 ### CV-X-IF and unit handshakes
 
 Preserve these behaviors when changing controller, datapath, or unit timing:
 
 - Accept issue only through the issue valid/ready handshake and legal decode. Unsupported encodings must not dispatch a unit or produce a writeback.
-- Preserve destination register, active unit selection (`unit_sel_q`), and instruction ID (`x_id_q`) for an accepted instruction until its result is consumed or it is flushed by `commit_kill_i`.
-- A matching non-killed commit authorizes result retirement (`committed_q`). `result_valid_o` and `consumer_ready_o` are gated by registered `committed_q` (no combinational commit-to-result bypass); commits with another ID must not commit or flush the active instruction.
-- A matching `commit_kill_i` with a new issue in IDLE or on a result transfer discards that instruction without starting a unit. A matching `commit_kill_i` in `CONTROLLER_RUN` while `committed_q == 0` asserts synchronous `flush_i` to all units, clears in-flight state and pending outputs, and returns to `CONTROLLER_IDLE` without retiring a result or accepting a new issue on that cycle.
-- A single controller `dispatch_o` / datapath `dispatch_i` signal starts the selected unit and captures instruction metadata on the same edge. Units dispatch directly from the issue inputs on the issue edge. Result selection and consumption use the stored `unit_sel_q` even when a new instruction dispatches on the result transfer edge.
-- Unit requests transfer on `valid_i && ready_o` (unless `flush_i` is asserted on that edge); unit results transfer on `valid_o && ready_i`. XIF results transfer on `result_valid_o && result_ready_i`.
-- While a valid result is stalled, keep data, destination register, ID, and write-enable stable. A new issue can transfer only in IDLE or on the edge consuming the old result.
+- Preserve destination register, unit selection, and instruction ID for each accepted instruction in the controller's in-order FIFO until its result retires or it is killed by `commit_kill_i`.
+- A matching non-killed commit authorizes result retirement (`entries_q[slot].committed`). `result_valid_o` and `consumer_ready_o` are gated by the registered commit bit of the head entry. An unmatched commit ID must leave all in-flight entries untouched.
+- A matching `commit_kill_i` on the issue cycle discards that instruction without dispatching or pushing to the FIFO. A matching `commit_kill_i` for an uncommitted in-flight FIFO entry asserts per-unit synchronous `unit_flush_o[u]` only for that entry's unit (leaving other units untouched); killed head entries pop immediately without retiring a result, and killed non-head entries are dropped silently upon reaching the head. A killed slot cannot match a later commit, so its ID and unit can be reused while it waits to be dropped.
+- A single controller `dispatch_o` / datapath `dispatch_i` signal starts the selected unit on the issue edge. Result selection and consumption use `retire_unit_sel_o` (the FIFO head's unit) even when a new instruction dispatches on the retiring edge.
+- Unit requests transfer on `valid_i && ready_o` (unless that unit's `flush_i` is asserted on that edge); unit results transfer on `valid_o && ready_i`. XIF results transfer on `result_valid_o && result_ready_i`.
+- While a valid head result is stalled, keep data, destination register, ID, and write-enable stable. Other units may continue executing and hold their own `result_o` until they reach the FIFO head.
 - Active-low reset must clear pending work and result validity. A result from before reset must not appear afterward.
-- Decoder unit selection is an enum index converted to one-hot by the coprocessor. Keep enum ordering and datapath indices consistent; illegal decode selects no unit.
+- The decoder drives the one-hot unit select directly. Keep the package unit indices and datapath ordering consistent. Illegal decode clears every unit-select bit.
 - `rori` takes its shift amount from the encoded `rs2` field, not the register operand. AES32/SM4 use `aux[1:0]` for byte selection; rotation amounts require five bits.
 
 ### RTL and test conventions
@@ -216,9 +218,12 @@ There is no top-level `test-all` target or algorithm filter in the current algor
 
 ### Cocotb tests and waveforms
 
+The `fifo_ctrl` target tests slot occupancy, empty and full request handling, same-edge reuse, pointer wrap, and reset directly.
+
 ```sh
 make test TEST=aes_crypto_unit
 make test TEST=decoder
+make test TEST=fifo_ctrl
 make test TEST=controller
 make test TEST=datapath
 make test TEST=coprocessor
@@ -230,14 +235,14 @@ Supported `TEST` values:
 
 ```text
 bitmap_unit nist_hash_unit shangmi_hash_unit aes_crypto_unit
-shangmi_crypto_unit clmul_unit xperm_unit decoder datapath controller coprocessor
+shangmi_crypto_unit clmul_unit xperm_unit fifo_ctrl decoder datapath controller coprocessor
 ```
 
 For a full Cocotb regression, use a fail-fast shell loop:
 
 ```sh
 for test_name in bitmap_unit nist_hash_unit shangmi_hash_unit aes_crypto_unit \
-    shangmi_crypto_unit clmul_unit xperm_unit decoder datapath controller coprocessor
+    shangmi_crypto_unit clmul_unit xperm_unit fifo_ctrl decoder datapath controller coprocessor
 do
     make test TEST="$test_name" || exit 1
 done
@@ -404,7 +409,7 @@ make benchmark-mcuboot
 - Establish before/after results with the same toolchain, flags, inputs, memory model, and measurement interval. Keep baseline/candidate artifacts and results distinct under `build/` when needed.
 - Verify outputs against known vectors or independent implementations before interpreting speedup. Preserve reference coverage; do not weaken tests or change sizes to improve a ratio.
 - Inspect emitted instructions for intended acceleration and baseline contamination. Prevent constant folding/dead-code elimination in new microbenchmarks.
-- Account for the single-outstanding controller and multi-cycle units when scheduling kernels. Unit computation latency and end-to-end throughput are different measurements.
+- Account for the one-in-flight-per-unit limit and multi-cycle units when scheduling kernels. Unit computation latency and end-to-end throughput are different measurements.
 - Report workload size, cycles/instructions, speedup, and tradeoffs such as code size or added hardware. Attribute simulated results to the current model.
 
 ## Adding or Extending an Instruction

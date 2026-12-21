@@ -74,9 +74,10 @@ def _crypto_srcs() -> list[pathlib.Path]:
     return [
         RTL / "common/rv32_crypto_pkg.sv",
         RTL / "common/rv32_utils_pkg.sv",
+        RTL / "common/fifo_ctrl.sv",
         *sorted((RTL / "units/misc").glob("*.sv")),
         *sorted((RTL / "units").glob("*.sv")),
-        *(RTL / f"crypto_{n}.sv" for n in ("decoder", "controller", "datapath", "coprocessor")),
+        *(RTL / f"crypto_{n}.sv" for n in ("decoder", "issue_queue", "controller", "datapath", "coprocessor")),
     ]
 
 

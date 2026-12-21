@@ -64,6 +64,7 @@ package rv32_crypto_pkg;
     STAGE1
   } clmul_fsm_stages_e;
 
+  // Bit indices in the one-hot crypto unit select.
   typedef enum logic [2:0] {
     BITMAP,
     CLMUL,
@@ -71,9 +72,8 @@ package rv32_crypto_pkg;
     AES_CRYPTO,
     SHANGMI_CRYPTO,
     NIST_HASH,
-    SHANGMI_HASH,
-    INVALID
-  } crypto_decoder_unit_sel_e;
+    SHANGMI_HASH
+  } crypto_unit_index_e;
 
   typedef enum logic {
     CONTROLLER_IDLE,

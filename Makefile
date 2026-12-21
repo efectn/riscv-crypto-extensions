@@ -41,6 +41,7 @@ CV32_SOURCES := $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv $(CV32_INTERFACES) \
 	$(CV32_DIR)/bhv/cv32e40x_sim_clock_gate.sv
 CRYPTO_SOURCES := $(RTL_DIR)/common/rv32_crypto_pkg.sv $(RTL_DIR)/common/rv32_utils_pkg.sv \
 	$(wildcard $(RTL_DIR)/units/misc/*.sv) $(wildcard $(RTL_DIR)/units/*.sv) \
+	$(RTL_DIR)/common/fifo_ctrl.sv $(RTL_DIR)/crypto_issue_queue.sv \
 	$(RTL_DIR)/crypto_decoder.sv $(RTL_DIR)/crypto_controller.sv \
 	$(RTL_DIR)/crypto_datapath.sv $(RTL_DIR)/crypto_coprocessor.sv
 VMEM ?=
@@ -62,7 +63,7 @@ FW_FLAGS := -march=$(FW_ARCH) -mabi=ilp32 -O2 -g -ffreestanding -fno-builtin \
 	-ffunction-sections -fdata-sections -Wall -Wextra
 
 TESTS := bitmap_unit nist_hash_unit shangmi_hash_unit aes_crypto_unit \
-         shangmi_crypto_unit clmul_unit xperm_unit decoder datapath controller coprocessor
+         shangmi_crypto_unit clmul_unit xperm_unit fifo_ctrl decoder datapath controller coprocessor
 
 ifeq ($(filter $(TEST),$(TESTS)),)
 $(error Unknown test: $(TEST))
@@ -71,7 +72,9 @@ endif
 TOPLEVEL := $(TEST)
 MODULE := test_$(TEST)
 
-ifeq ($(TEST),datapath)
+ifeq ($(TEST),fifo_ctrl)
+VERILOG_SOURCES := $(RTL_DIR)/common/fifo_ctrl.sv
+else ifeq ($(TEST),datapath)
 TOPLEVEL := crypto_datapath
 VERILOG_SOURCES := $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv \
     $(RTL_DIR)/common/rv32_crypto_pkg.sv $(RTL_DIR)/common/rv32_utils_pkg.sv \
@@ -79,17 +82,19 @@ VERILOG_SOURCES := $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv \
     $(RTL_DIR)/crypto_datapath.sv
 else ifeq ($(TEST),controller)
 TOPLEVEL := crypto_controller
-VERILOG_SOURCES := $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv \
-	$(RTL_DIR)/common/rv32_crypto_pkg.sv \
+VERILOG_SOURCES := $(RTL_DIR)/common/fifo_ctrl.sv \
+    $(RTL_DIR)/crypto_issue_queue.sv \
     $(RTL_DIR)/crypto_controller.sv
 else ifeq ($(TEST),coprocessor)
 TOPLEVEL := crypto_coprocessor
 VERILOG_SOURCES := $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv \
     $(RTL_DIR)/common/rv32_crypto_pkg.sv \
     $(RTL_DIR)/common/rv32_utils_pkg.sv \
+    $(RTL_DIR)/common/fifo_ctrl.sv \
     $(wildcard $(RTL_DIR)/units/misc/*.sv) \
     $(wildcard $(RTL_DIR)/units/*.sv) \
     $(RTL_DIR)/crypto_decoder.sv \
+    $(RTL_DIR)/crypto_issue_queue.sv \
     $(RTL_DIR)/crypto_controller.sv \
     $(RTL_DIR)/crypto_datapath.sv \
     $(RTL_DIR)/crypto_coprocessor.sv
@@ -261,6 +266,7 @@ wave:
 	@if [ -f $(WAVE_FILE) ]; then gtkwave $(WAVE_FILE); else echo "$(WAVE_FILE) not found. Run: make test TEST=$(TEST) WAVES=1"; fi
 
 list:
+	@echo "  make test TEST=fifo_ctrl  # run the cocotb FIFO slot-control tests"
 	@echo "  make test TEST=datapath  # run the cocotb datapath test"
 	@echo "  make test TEST=controller  # run the cocotb controller test"
 	@echo "  make test TEST=bitmap_unit WAVES=1  # generate an FST waveform"

@@ -1,7 +1,6 @@
 module crypto_datapath import cv32e40x_pkg::*; #(
   parameter int unsigned OP_WIDTH = 4,
   parameter int unsigned AUX_WIDTH = 5,
-  parameter int unsigned X_ID_WIDTH = 4,
   parameter int unsigned UNIT_NUM = 7
 ) (
     input logic clk_i,
@@ -11,41 +10,25 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     input logic [31:0] rs2_i,
     input logic [OP_WIDTH-1:0] op_i,
     input logic [AUX_WIDTH-1:0] aux_i,
-    input logic [X_ID_WIDTH-1:0] x_id_i,
     input logic [UNIT_NUM-1:0] unit_sel_i,
 
     input logic dispatch_i,
+    input logic [UNIT_NUM-1:0] retire_unit_sel_i,
     input logic consumer_ready_i,
-    input logic flush_i,
+    input logic [UNIT_NUM-1:0] unit_flush_i,
 
     output logic [31:0] result_o,
-    output logic [X_ID_WIDTH-1:0] x_id_o,
-
     output logic result_valid_o
 );
-    logic [X_ID_WIDTH-1:0] x_id_q;
-    logic [UNIT_NUM-1:0] unit_sel_q;
-
     logic [31:0] unit_results [UNIT_NUM-1:0];
     logic [UNIT_NUM-1:0] unit_valids;
 
-    // Track instruction ID and active unit for result routing/consumption
-    always_ff @(posedge clk_i or negedge rst_ni) begin
-        if (!rst_ni) begin
-            x_id_q     <= {X_ID_WIDTH{1'b0}};
-            unit_sel_q <= {UNIT_NUM{1'b0}};
-        end else if (dispatch_i) begin
-            x_id_q     <= x_id_i;
-            unit_sel_q <= unit_sel_i;
-        end
-    end
-
-    // Input register for single-cycle units to align them with 2-cycle latency
-    logic                 reg_valid_q;
+    // Stage operands for single-cycle units. The registered unit bit is its valid.
+    // they are used to balance units and increase fmax, as the result will already be retired at 2 cycle even if we complete it in 1 cycle
+    logic [UNIT_NUM-1:0]  reg_unit_sel_q;
     logic [31:0]          reg_rs1_q;
     logic [31:0]          reg_rs2_q;
     logic [OP_WIDTH-1:0]  reg_op_q;
-    logic [AUX_WIDTH-1:0] reg_aux_q;
 
     logic reg_dispatch;
     // 0: bitmap, 2: xperm, 5: nist_hash, 6: shangmi_hash
@@ -53,28 +36,24 @@ module crypto_datapath import cv32e40x_pkg::*; #(
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
-            reg_valid_q <= 1'b0;
-            reg_rs1_q   <= 32'd0;
-            reg_rs2_q   <= 32'd0;
-            reg_op_q    <= {OP_WIDTH{1'b0}};
-            reg_aux_q   <= {AUX_WIDTH{1'b0}};
-        end else if (flush_i) begin
-            reg_valid_q <= 1'b0;
+            reg_unit_sel_q <= {UNIT_NUM{1'b0}};
+            reg_rs1_q      <= 32'd0;
+            reg_rs2_q      <= 32'd0;
+            reg_op_q       <= {OP_WIDTH{1'b0}};
         end else begin
-            reg_valid_q <= reg_dispatch;
+            reg_unit_sel_q <= reg_dispatch ? unit_sel_i : {UNIT_NUM{1'b0}};
             if (reg_dispatch) begin
                 reg_rs1_q <= rs1_i;
                 reg_rs2_q <= rs2_i;
                 reg_op_q  <= op_i;
-                reg_aux_q <= aux_i;
             end
         end
     end
 
-    // Retiring result belongs to the stored one-hot unit even when a new instruction dispatches on the same edge.
+    // Retiring result belongs to the controller's FIFO head unit.
     logic [UNIT_NUM-1:0] unit_active;
-    assign unit_active    = unit_sel_q & unit_valids;
-    assign result_valid_o = |unit_active;
+    assign unit_active    = retire_unit_sel_i & unit_valids;
+    assign result_valid_o = |unit_active; // is head entry valid?
 
     always_comb begin
         result_o = 32'd0;
@@ -91,15 +70,15 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) bitmap_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .flush_i(flush_i),
-        .valid_i(unit_sel_q[0] & reg_valid_q),
+        .flush_i(unit_flush_i[0]),
+        .valid_i(reg_unit_sel_q[0]),
         .ready_o(),
         .op_i(reg_op_q),
         .rs1_i(reg_rs1_q),
         .rs2_i(reg_rs2_q),
-        .aux_i(reg_aux_q),
+        .aux_i('0),
         .valid_o(unit_valids[0]),
-        .ready_i(consumer_ready_i & unit_sel_q[0] & unit_valids[0]),
+        .ready_i(consumer_ready_i & retire_unit_sel_i[0]),
         .result_o(unit_results[0])
     );
 
@@ -109,7 +88,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) clmul_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .flush_i(flush_i),
+        .flush_i(unit_flush_i[1]),
         .valid_i(unit_sel_i[1] & dispatch_i),
         .ready_o(),
         .op_i(op_i),
@@ -117,7 +96,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_i),
         .aux_i(aux_i),
         .valid_o(unit_valids[1]),
-        .ready_i(consumer_ready_i & unit_sel_q[1] & unit_valids[1]),
+        .ready_i(consumer_ready_i & retire_unit_sel_i[1]),
         .result_o(unit_results[1])
     );
 
@@ -127,15 +106,15 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) xperm_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .flush_i(flush_i),
-        .valid_i(unit_sel_q[2] & reg_valid_q),
+        .flush_i(unit_flush_i[2]),
+        .valid_i(reg_unit_sel_q[2]),
         .ready_o(),
         .op_i(reg_op_q),
         .rs1_i(reg_rs1_q),
         .rs2_i(reg_rs2_q),
-        .aux_i(reg_aux_q),
+        .aux_i('0),
         .valid_o(unit_valids[2]),
-        .ready_i(consumer_ready_i & unit_sel_q[2] & unit_valids[2]),
+        .ready_i(consumer_ready_i & retire_unit_sel_i[2]),
         .result_o(unit_results[2])
     );
 
@@ -145,7 +124,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) aes_crypto_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .flush_i(flush_i),
+        .flush_i(unit_flush_i[3]),
         .valid_i(unit_sel_i[3] & dispatch_i),
         .ready_o(),
         .op_i(op_i),
@@ -153,7 +132,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_i),
         .aux_i(aux_i),
         .valid_o(unit_valids[3]),
-        .ready_i(consumer_ready_i & unit_sel_q[3] & unit_valids[3]),
+        .ready_i(consumer_ready_i & retire_unit_sel_i[3]),
         .result_o(unit_results[3])
     );
 
@@ -163,7 +142,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) shangmi_crypto_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .flush_i(flush_i),
+        .flush_i(unit_flush_i[4]),
         .valid_i(unit_sel_i[4] & dispatch_i),
         .ready_o(),
         .op_i(op_i),
@@ -171,7 +150,7 @@ module crypto_datapath import cv32e40x_pkg::*; #(
         .rs2_i(rs2_i),
         .aux_i(aux_i),
         .valid_o(unit_valids[4]),
-        .ready_i(consumer_ready_i & unit_sel_q[4] & unit_valids[4]),
+        .ready_i(consumer_ready_i & retire_unit_sel_i[4]),
         .result_o(unit_results[4])
     );
 
@@ -181,15 +160,15 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) nist_hash_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .flush_i(flush_i),
-        .valid_i(unit_sel_q[5] & reg_valid_q),
+        .flush_i(unit_flush_i[5]),
+        .valid_i(reg_unit_sel_q[5]),
         .ready_o(),
         .op_i(reg_op_q),
         .rs1_i(reg_rs1_q),
         .rs2_i(reg_rs2_q),
-        .aux_i(reg_aux_q),
+        .aux_i('0),
         .valid_o(unit_valids[5]),
-        .ready_i(consumer_ready_i & unit_sel_q[5] & unit_valids[5]),
+        .ready_i(consumer_ready_i & retire_unit_sel_i[5]),
         .result_o(unit_results[5])
     );
 
@@ -199,18 +178,16 @@ module crypto_datapath import cv32e40x_pkg::*; #(
     ) shangmi_hash_unit (
         .clk_i(clk_i),
         .rst_ni(rst_ni),
-        .flush_i(flush_i),
-        .valid_i(unit_sel_q[6] & reg_valid_q),
+        .flush_i(unit_flush_i[6]),
+        .valid_i(reg_unit_sel_q[6]),
         .ready_o(),
         .op_i(reg_op_q),
         .rs1_i(reg_rs1_q),
         .rs2_i(reg_rs2_q),
-        .aux_i(reg_aux_q),
+        .aux_i('0),
         .valid_o(unit_valids[6]),
-        .ready_i(consumer_ready_i & unit_sel_q[6] & unit_valids[6]),
+        .ready_i(consumer_ready_i & retire_unit_sel_i[6]),
         .result_o(unit_results[6])
     );
     /* verilator lint_on PINCONNECTEMPTY */
-
-    assign x_id_o = x_id_q;
 endmodule

@@ -8,17 +8,26 @@ from cocotb.triggers import (
     ClockCycles,
 )
 
+UNIT_BITMAP = 1 << 0
+UNIT_CLMUL  = 1 << 1
+UNIT_XPERM  = 1 << 2
+UNIT_AES    = 1 << 3
+UNIT_SM4    = 1 << 4
+UNIT_NIST   = 1 << 5
+UNIT_SM3    = 1 << 6
+
+
 async def reset_values(dut):
     dut.rst_ni.value = 0
     dut.op_i.value = 0
     dut.rs1_i.value = 0
     dut.rs2_i.value = 0
     dut.aux_i.value = 0
-    dut.x_id_i.value = 0
     dut.unit_sel_i.value = 0
     dut.dispatch_i.value = 0
+    dut.retire_unit_sel_i.value = 0
     dut.consumer_ready_i.value = 0
-    dut.flush_i.value = 0
+    dut.unit_flush_i.value = 0
 
     await ClockCycles(dut.clk_i, 3)
     await FallingEdge(dut.clk_i)
@@ -26,30 +35,6 @@ async def reset_values(dut):
     dut.rst_ni.value = 1
     await Timer(1, unit="ns")
 
-@cocotb.test()
-async def datapath_test_id_and_unit_sel_loading(dut):
-    Clock(dut.clk_i, 10, unit="ns").start()
-    await reset_values(dut)
-
-    await FallingEdge(dut.clk_i)
-    dut.x_id_i.value = 0x1
-    dut.unit_sel_i.value = 0x4
-    dut.dispatch_i.value = 1
-
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.x_id_q.value == 0x1
-    assert dut.unit_sel_q.value == 0x4
-
-    await FallingEdge(dut.clk_i)
-    dut.dispatch_i.value = 0
-    dut.x_id_i.value = 0x0
-    dut.unit_sel_i.value = 0x0
-
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.x_id_q.value == 0x1
-    assert dut.unit_sel_q.value == 0x4
 
 @cocotb.test()
 async def datapath_test_single_cycle_unit(dut):
@@ -61,8 +46,8 @@ async def datapath_test_single_cycle_unit(dut):
     dut.rs2_i.value = 0x87654321
     dut.op_i.value = 0
     dut.aux_i.value = 0
-    dut.x_id_i.value = 0x1
-    dut.unit_sel_i.value = 0x4 # xperm unit
+    dut.unit_sel_i.value = UNIT_XPERM
+    dut.retire_unit_sel_i.value = UNIT_XPERM
     dut.dispatch_i.value = 1
 
     await RisingEdge(dut.clk_i)
@@ -76,7 +61,6 @@ async def datapath_test_single_cycle_unit(dut):
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
     assert dut.result_o.value == 0x01234567
-    assert dut.x_id_o.value == 0x1
 
     await FallingEdge(dut.clk_i)
     dut.consumer_ready_i.value = 1
@@ -85,6 +69,7 @@ async def datapath_test_single_cycle_unit(dut):
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
     assert dut.result_o.value == 0
+
 
 @cocotb.test()
 async def datapath_test_two_cycle_unit(dut):
@@ -96,8 +81,8 @@ async def datapath_test_two_cycle_unit(dut):
     dut.rs2_i.value = 0x87654321
     dut.op_i.value = 0
     dut.aux_i.value = 0
-    dut.x_id_i.value = 0x1
-    dut.unit_sel_i.value = 0x2 # clmul unit
+    dut.unit_sel_i.value = UNIT_CLMUL
+    dut.retire_unit_sel_i.value = UNIT_CLMUL
     dut.dispatch_i.value = 1
 
     await RisingEdge(dut.clk_i)
@@ -112,7 +97,6 @@ async def datapath_test_two_cycle_unit(dut):
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
     assert dut.result_o.value == 0x2B421178
-    assert dut.x_id_o.value == 0x1
 
     await FallingEdge(dut.clk_i)
     dut.consumer_ready_i.value = 1
@@ -122,63 +106,113 @@ async def datapath_test_two_cycle_unit(dut):
     assert dut.result_valid_o.value == 0
     assert dut.result_o.value == 0
 
+
 @cocotb.test()
-async def datapath_test_sequential_instructions(dut):
+async def datapath_test_concurrent_multi_units(dut):
     Clock(dut.clk_i, 10, unit="ns").start()
     await reset_values(dut)
 
-    # Start CLMUL
+    # T0: Dispatch CLMUL
     await FallingEdge(dut.clk_i)
     dut.rs1_i.value = 0x12345678
     dut.rs2_i.value = 0x87654321
     dut.op_i.value = 0
-    dut.x_id_i.value = 0x1
-    dut.unit_sel_i.value = 0x2
+    dut.unit_sel_i.value = UNIT_CLMUL
+    dut.retire_unit_sel_i.value = UNIT_CLMUL
     dut.dispatch_i.value = 1
-
     await RisingEdge(dut.clk_i)
-    await FallingEdge(dut.clk_i)
-    dut.dispatch_i.value = 0
 
+    # T1: Dispatch XPERM while CLMUL is in STAGE1
+    await FallingEdge(dut.clk_i)
+    dut.rs1_i.value = 0x12345678
+    dut.rs2_i.value = 0x87654321
+    dut.op_i.value = 0
+    dut.unit_sel_i.value = UNIT_XPERM
+    dut.dispatch_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+
+    # CLMUL finishes at T2 while XPERM moves from reg_*_q into xperm_unit
     assert dut.result_valid_o.value == 1
     assert dut.result_o.value == 0x2B421178
-    assert dut.x_id_o.value == 0x1
 
-    # Retire CLMUL while starting XPERM on the same edge
+    # T2: Retire CLMUL and simultaneously dispatch BITMAP (REV8, op=9) into reg_*_q
     await FallingEdge(dut.clk_i)
     dut.consumer_ready_i.value = 1
+    dut.rs1_i.value = 0x11223344
+    dut.rs2_i.value = 0
+    dut.op_i.value = 9  # REV8
+    dut.unit_sel_i.value = UNIT_BITMAP
+    dut.dispatch_i.value = 1
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # T3: XPERM is ready now; point retire_unit_sel_i to XPERM
+    await FallingEdge(dut.clk_i)
+    dut.dispatch_i.value = 0
+    dut.retire_unit_sel_i.value = UNIT_XPERM
+    dut.consumer_ready_i.value = 1
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_o.value == 0x01234567
+
+    await RisingEdge(dut.clk_i)
+    await FallingEdge(dut.clk_i)
+    dut.retire_unit_sel_i.value = UNIT_BITMAP
+    dut.consumer_ready_i.value = 1
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_o.value == 0x44332211
+
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+
+@cocotb.test()
+async def datapath_test_selective_per_unit_flush(dut):
+    Clock(dut.clk_i, 10, unit="ns").start()
+    await reset_values(dut)
+
+    # T0: Dispatch CLMUL
+    await FallingEdge(dut.clk_i)
     dut.rs1_i.value = 0x12345678
     dut.rs2_i.value = 0x87654321
     dut.op_i.value = 0
-    dut.x_id_i.value = 0x2
-    dut.unit_sel_i.value = 0x4
+    dut.unit_sel_i.value = UNIT_CLMUL
+    dut.retire_unit_sel_i.value = UNIT_CLMUL
     dut.dispatch_i.value = 1
-    await Timer(1, unit="ns")
-
-    assert dut.result_valid_o.value == 1
-    assert dut.result_o.value == 0x2B421178
-    assert dut.x_id_o.value == 0x1
-
     await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.unit_valids.value == 0x0
-    assert dut.result_valid_o.value == 0
 
+    # T1: Dispatch XPERM while CLMUL is in STAGE1
+    await FallingEdge(dut.clk_i)
+    dut.rs1_i.value = 0x12345678
+    dut.rs2_i.value = 0x87654321
+    dut.op_i.value = 0
+    dut.unit_sel_i.value = UNIT_XPERM
+    dut.dispatch_i.value = 1
+    await RisingEdge(dut.clk_i)
+
+    # T2: Flush ONLY XPERM while CLMUL completes and holds its valid result
     await FallingEdge(dut.clk_i)
     dut.dispatch_i.value = 0
+    dut.unit_flush_i.value = UNIT_XPERM
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.unit_valids.value == 0x4
-    assert dut.result_valid_o.value == 1
-    assert dut.result_o.value == 0x01234567
-    assert dut.x_id_o.value == 0x2
 
+    assert dut.unit_valids.value == UNIT_CLMUL
+    assert dut.result_valid_o.value == 1
+    assert dut.result_o.value == 0x2B421178
+
+    # Retire CLMUL
+    await FallingEdge(dut.clk_i)
+    dut.unit_flush_i.value = 0
+    dut.consumer_ready_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.unit_valids.value == 0
     assert dut.result_valid_o.value == 0
-    assert dut.result_o.value == 0
+
 
 @cocotb.test()
 async def datapath_test_reset_while_busy(dut):
@@ -189,8 +223,8 @@ async def datapath_test_reset_while_busy(dut):
     dut.rs1_i.value = 0x12345678
     dut.rs2_i.value = 0x87654321
     dut.op_i.value = 0
-    dut.x_id_i.value = 5
-    dut.unit_sel_i.value = 0x2  # CLMUL
+    dut.unit_sel_i.value = UNIT_CLMUL
+    dut.retire_unit_sel_i.value = UNIT_CLMUL
     dut.dispatch_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
@@ -202,24 +236,21 @@ async def datapath_test_reset_while_busy(dut):
     dut.rst_ni.value = 0
     await Timer(1, unit="ns")
     assert dut.unit_valids.value == 0
-    assert dut.x_id_o.value == 0
-    assert dut.unit_sel_q.value == 0
     await RisingEdge(dut.clk_i)
     await FallingEdge(dut.clk_i)
     dut.rst_ni.value = 1
 
-    # No pre-reset result may reappear, including inside an unselected unit.
+    # No pre-reset result may reappear
     for _ in range(3):
         await RisingEdge(dut.clk_i)
         await Timer(1, unit="ns")
         assert dut.unit_valids.value == 0
         assert dut.result_valid_o.value == 0
 
-    # Reuse CLMUL with different operands and ID to detect stale state.
+    # Reuse CLMUL with different operands to detect stale state.
     await FallingEdge(dut.clk_i)
     dut.rs1_i.value = 0x80000001
     dut.rs2_i.value = 3
-    dut.x_id_i.value = 6
     dut.dispatch_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
@@ -230,63 +261,3 @@ async def datapath_test_reset_while_busy(dut):
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 1
     assert dut.result_o.value == 0x80000003
-    assert dut.x_id_o.value == 6
-
-@cocotb.test()
-async def datapath_test_flush_and_reset(dut):
-    Clock(dut.clk_i, 10, unit="ns").start()
-    await reset_values(dut)
-
-    # Start CLMUL and flush it in STAGE1
-    await FallingEdge(dut.clk_i)
-    dut.rs1_i.value = 0x12345678
-    dut.rs2_i.value = 0x87654321
-    dut.op_i.value = 0
-    dut.x_id_i.value = 0x5
-    dut.unit_sel_i.value = 0x2
-    dut.dispatch_i.value = 1
-
-    await RisingEdge(dut.clk_i)
-    await FallingEdge(dut.clk_i)
-    dut.dispatch_i.value = 0
-    dut.flush_i.value = 1
-
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.result_valid_o.value == 0
-
-    await FallingEdge(dut.clk_i)
-    dut.flush_i.value = 0
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.result_valid_o.value == 0
-
-    # Reset clears pending state and allows subsequent operation
-    await FallingEdge(dut.clk_i)
-    dut.rst_ni.value = 0
-    await Timer(1, unit="ns")
-    assert dut.x_id_q.value == 0
-    assert dut.unit_sel_q.value == 0
-    assert dut.result_valid_o.value == 0
-
-    await ClockCycles(dut.clk_i, 1)
-    await FallingEdge(dut.clk_i)
-    dut.rst_ni.value = 1
-    dut.rs1_i.value = 0x12345678
-    dut.rs2_i.value = 0x87654321
-    dut.op_i.value = 0
-    dut.x_id_i.value = 0x6
-    dut.unit_sel_i.value = 0x4
-    dut.dispatch_i.value = 1
-
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.result_valid_o.value == 0
-
-    await FallingEdge(dut.clk_i)
-    dut.dispatch_i.value = 0
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
-    assert dut.result_valid_o.value == 1
-    assert dut.result_o.value == 0x01234567
-    assert dut.x_id_o.value == 0x6

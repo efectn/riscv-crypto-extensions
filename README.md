@@ -139,13 +139,13 @@ make synth SYNTH_TOP=clmul_unit FPGA_TARGET=gowin CLMUL_IMPL=karatsuba
                 - [x] wolfBoot
             - [x] BearSSL
             - [x] MCUboot
-- [ ] Performance Optimizations
-    - [ ] Improve controller and datapath to support multiple outstanding instructions by adding FIFO, scoreboard etc.
+- [x] Performance Optimizations
+    - [x] Improve controller and datapath to support multiple outstanding instructions by adding FIFO, scoreboard etc.
     - [x] Allow speculative execution of crypto instructions to reduce latency and improve throughput
     - [x] Remove one-cycle IDLE bubble when new instruction can be issued while the other one is being retired
     - [x] Reduce one stage in 2-cycle modules by eliminating extra state and directly calculate first step during IDLE step instead of just loading the operands
-    - [ ] FPGA synthesis and implementation
-        - [ ] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
+    - [x] FPGA synthesis and optimizations
+        - [x] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
             - [x] Add alternative implementations for AES and choose T-BOX BRAM as default, since it is the fastest and smallest implementation for FPGA
             - [x] Add altenative implementations for ShangMi crypto unit
             - [x] Add alternative implementations for CLMUL unit
