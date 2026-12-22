@@ -4,7 +4,6 @@ module clmul_unit #(
 ) (
   input  logic                 clk_i,
   input  logic                 rst_ni,
-  input  logic                 flush_i, // flush_i clears in-flight state and pending output
 
   input  logic                 valid_i, // valid_i indicates that the request is valid and the unit should sample the inputs
   output logic                 ready_o, // ready_o indicates that the unit can accept new request
@@ -22,18 +21,18 @@ module clmul_unit #(
   logic              op_q;
   clmul_fsm_stages_e state_q;
 
-  logic        accept_req;
+  logic        output_ready;
   logic [31:0] core_word;
 
-  assign ready_o    = !valid_o || ready_i;
-  assign accept_req = ready_o && valid_i;
+  assign output_ready = !valid_o || ready_i;
+  assign ready_o      = (state_q == IDLE) || output_ready;
 
   // Select the 2-cycle CLMUL core at compile time (see rtl/units/misc/clmul_cores.sv).
 `ifdef CLMUL_IMPL_REVERSE
   clmul_core_reverse u_clmul_core (
     .clk_i  (clk_i),
     .rst_ni (rst_ni),
-    .en_i   (accept_req),
+    .en_i   (ready_o && valid_i),
     .op_i   (op_i[0]),
     .op_q   (op_q),
     .rs1_i  (rs1_i),
@@ -44,7 +43,7 @@ module clmul_unit #(
   clmul_core_baseline u_clmul_core (
     .clk_i  (clk_i),
     .rst_ni (rst_ni),
-    .en_i   (accept_req),
+    .en_i   (ready_o && valid_i),
     .op_q   (op_q),
     .rs1_i  (rs1_i),
     .rs2_i  (rs2_i),
@@ -54,7 +53,7 @@ module clmul_unit #(
   clmul_core_karatsuba u_clmul_core (
     .clk_i  (clk_i),
     .rst_ni (rst_ni),
-    .en_i   (accept_req),
+    .en_i   (ready_o && valid_i),
     .op_q   (op_q),
     .rs1_i  (rs1_i),
     .rs2_i  (rs2_i),
@@ -68,35 +67,20 @@ module clmul_unit #(
       result_o <= '0;
       state_q  <= IDLE;
       op_q     <= 1'b0;
-    end else if (flush_i) begin
-      valid_o  <= 1'b0;
-      state_q  <= IDLE;
     end else begin
-      if (valid_o && ready_i)
-        valid_o <= 1'b0;
+      if (state_q == STAGE1 && output_ready) begin
+        valid_o  <= 1'b1;
+        result_o <= core_word;
+      end else if (valid_o && ready_i) begin
+        valid_o  <= 1'b0;
+      end
 
-      case (state_q)
-        IDLE: begin
-          if (accept_req) begin
-            op_q    <= op_i[0];
-            state_q <= STAGE1;
-          end
-        end
-        STAGE1: begin
-          if (ready_o) begin
-            valid_o  <= 1'b1;
-            result_o <= core_word;
-
-            if (valid_i) begin
-              op_q    <= op_i[0];
-              state_q <= STAGE1;
-            end else begin
-              state_q <= IDLE;
-            end
-          end
-        end
-        default: state_q <= IDLE;
-      endcase
+      if (ready_o && valid_i) begin
+        op_q    <= op_i[0];
+        state_q <= STAGE1;
+      end else if (state_q == STAGE1 && output_ready) begin
+        state_q <= IDLE;
+      end
     end
   end
 endmodule

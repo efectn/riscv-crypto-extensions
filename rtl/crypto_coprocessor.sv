@@ -36,7 +36,7 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
     logic [OP_WIDTH-1:0] op;
     logic [UNIT_NUM-1:0] unit_sel;
     logic [UNIT_NUM-1:0] retire_unit_sel;
-    logic [UNIT_NUM-1:0] unit_flush;
+    logic [UNIT_NUM-1:0] unit_ready;
     logic decoder_illegal;
     logic is_rori; // rori is the only instruction using immediate during execution, so we only pass it as rs2 instead of another logic handling immediates
     logic datapath_result_valid;
@@ -89,12 +89,12 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
 
         // datapath -> controller
         .result_valid_i(datapath_result_valid),
+        .unit_ready_i(unit_ready),
 
         // controller -> datapath
         .retire_unit_sel_o(retire_unit_sel),
         .dispatch_o(dispatch),
-        .consumer_ready_o(consumer_ready),
-        .unit_flush_o(unit_flush)
+        .consumer_ready_o(consumer_ready)
     );
 
     // Define the datapath
@@ -116,9 +116,9 @@ module crypto_coprocessor import rv32_crypto_pkg::*; #(
         .dispatch_i(dispatch),
         .retire_unit_sel_i(retire_unit_sel),
         .consumer_ready_i(consumer_ready),
-        .unit_flush_i(unit_flush),
 
         // datapath -> controller
+        .unit_ready_o(unit_ready),
         .result_valid_o(datapath_result_valid),
 
         // XIF result interface

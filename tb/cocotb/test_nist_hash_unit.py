@@ -94,7 +94,6 @@ def generate_test_vectors(num_vectors: int, operand: NISTHashOperands):
 
 async def reset_values(dut):
     dut.rst_ni.value = 0 # Reset the DUT
-    dut.flush_i.value = 0
     dut.valid_i.value = 0
     dut.ready_i.value = 0
     dut.op_i.value = 0
@@ -700,39 +699,3 @@ async def nist_hash_unit_test_handshake(dut):
     # valid_i = 0, ready_i = 1, consume C and have empty pipeline
     await step(0, 1, NISTHashOperands.SHA256_SIGMA0.value, 0, 0,
                exp_ready=1, exp_valid=0)
-
-@cocotb.test()
-async def nist_hash_unit_test_flush(dut):
-    Clock(dut.clk_i, 10, unit="ns").start()
-    await reset_values(dut)
-
-    async def step(valid, ready, flush, op, rs1, rs2, exp_ready, exp_valid, exp_result=None):
-        await FallingEdge(dut.clk_i)
-        dut.valid_i.value = valid
-        dut.ready_i.value = ready
-        dut.flush_i.value = flush
-        dut.op_i.value = op
-        dut.rs1_i.value = rs1
-        dut.rs2_i.value = rs2
-        dut.aux_i.value = 0
-        await Timer(1, unit="ns")
-        assert int(dut.ready_o.value) == exp_ready
-        await RisingEdge(dut.clk_i)
-        await ReadOnly()
-        assert int(dut.valid_o.value) == exp_valid
-        if exp_valid and exp_result is not None:
-            assert int(dut.result_o.value) == exp_result
-
-    A = golden_hash_unit(0x12345678, 0, NISTHashOperands.SHA256_SIGMA0)
-    B = golden_hash_unit(0x00000000, 1, NISTHashOperands.SHA512_SIGMA0H)
-
-    # Produce a stalled result A, then flush it
-    await step(1, 0, 0, NISTHashOperands.SHA256_SIGMA0.value, 0x12345678, 0, exp_ready=1, exp_valid=1, exp_result=A)
-    await step(0, 0, 1, NISTHashOperands.SHA256_SIGMA0.value, 0, 0, exp_ready=0, exp_valid=0)
-
-    # Simultaneous valid_i and flush_i must not accept a request
-    await step(1, 1, 1, NISTHashOperands.SHA512_SIGMA0H.value, 0, 1, exp_ready=1, exp_valid=0)
-
-    # Normal operation resumes immediately after flush
-    await step(1, 1, 0, NISTHashOperands.SHA512_SIGMA0H.value, 0, 1, exp_ready=1, exp_valid=1, exp_result=B)
-    await step(0, 1, 0, NISTHashOperands.SHA256_SIGMA0.value, 0, 0, exp_ready=1, exp_valid=0)

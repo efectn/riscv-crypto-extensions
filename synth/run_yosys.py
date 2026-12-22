@@ -89,7 +89,7 @@ def run_sv2v(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: str)
         subprocess.run(["sv2v", *_impl_defines(aes_impl, sm4_impl, clmul_impl), "-w", str(out_v), *map(str, srcs)], check=True)
 
 
-def run_sv2v_top(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: str) -> None:
+def run_sv2v_top(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: str, queue_depth: int = 2) -> None:
     cv32_rtl = RTL / "cv32e40x/rtl"
     pkg = cv32_rtl / "include/cv32e40x_pkg.sv"
     if not pkg.exists():
@@ -114,19 +114,32 @@ def run_sv2v_top(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: 
         (cv32_rtl / "cv32e40x_load_store_unit.sv").read_text(encoding="utf-8").replace("cv32e40x_mpu\n", "cv32e40x_mpu_lsu\n"),
     ]), encoding="utf-8")
 
+    top_sv = RTL / "cv32e40x_top.sv"
+    if queue_depth != 2:
+        top_sv = out_v.with_name(f"_cv32e40x_top_qd{queue_depth}.sv")
+        top_sv.write_text(
+            (RTL / "cv32e40x_top.sv").read_text(encoding="utf-8").replace(
+                "CRYPTO_QUEUE_DEPTH = 2", f"CRYPTO_QUEUE_DEPTH = {queue_depth}", 1
+            ),
+            encoding="utf-8",
+        )
+
     skip = {"cv32e40x_if_c_obi.sv", "cv32e40x_if_xif.sv", "cv32e40x_mpu.sv", "cv32e40x_if_stage.sv", "cv32e40x_load_store_unit.sv"}
     srcs = [pkg, cv32_rtl / "cv32e40x_if_c_obi.sv", cv32_rtl / "cv32e40x_if_xif.sv",
-            *[p for p in raw_cv32 if p.name not in skip], patch_v, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), RTL / "cv32e40x_top.sv"]
+            *[p for p in raw_cv32 if p.name not in skip], patch_v, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), top_sv]
     subprocess.run(["sv2v", *_impl_defines(aes_impl, sm4_impl, clmul_impl), "-w", str(out_v), *map(str, srcs)], check=True)
 
 
-def synth_one(top: str, target: str, src_v: pathlib.Path) -> dict:
+def synth_one(top: str, target: str, src_v: pathlib.Path, queue_depth: int = 2) -> dict:
     synth_cmd, ff_excl = TARGETS[target]
     out_dir = BUILD / target
     log_path = out_dir / f"{top}.log"
     stat_path = out_dir / f"{top}.stat.json"
+    chparam = ""
+    if queue_depth != 2 and top in ("crypto_controller", "crypto_coprocessor", "crypto_issue_queue"):
+        chparam = f"chparam -set QUEUE_DEPTH {queue_depth} {top}; "
     cmd = (
-        f"read_verilog {src_v.name}; {synth_cmd.format(top=top)}; "
+        f"read_verilog {src_v.name}; {chparam}{synth_cmd.format(top=top)}; "
         f"tee -q -o {stat_path.name} stat -json; "
         f"select -set comb * {ff_excl} %d; ltp @comb; write_verilog -noattr {top}.v"
     )
@@ -212,6 +225,7 @@ def main() -> int:
     ap.add_argument("--aes-impl", default=os.environ.get("AES_IMPL", "bram_tbox"), choices=AES_IMPLS)
     ap.add_argument("--sm4-impl", default=os.environ.get("SM4_IMPL", "bram_tbox"), choices=SM4_IMPLS)
     ap.add_argument("--clmul-impl", default=os.environ.get("CLMUL_IMPL", "karatsuba"), choices=CLMUL_IMPLS)
+    ap.add_argument("--queue-depth", type=int, default=2)
     ap.add_argument("--summary-only", action="store_true")
     ap.add_argument("--json", type=pathlib.Path, default=None, help="Write benchmark artifact JSON")
     ap.add_argument("modules", nargs="+")
@@ -226,17 +240,18 @@ def main() -> int:
                          "" if args.sm4_impl == "bram_tbox" else f"sm4_{args.sm4_impl}",
                          "" if args.clmul_impl == "karatsuba" else f"clmul_{args.clmul_impl}") if p]
     suffix = ("_" + "_".join(parts)) if parts else ""
+    qd_suffix = "" if args.queue_depth == 2 else f"_qd{args.queue_depth}"
     crypto_v = BUILD / args.target / f"crypto{suffix}.v"
-    top_v = BUILD / args.target / f"cv32e40x_top{suffix}.src.v"
+    top_v = BUILD / args.target / f"cv32e40x_top{suffix}{qd_suffix}.src.v"
     if any(m not in TOP_MODS for m in mods):
         run_sv2v(crypto_v, args.aes_impl, args.sm4_impl, args.clmul_impl)
     if any(m in TOP_MODS for m in mods):
-        run_sv2v_top(top_v, args.aes_impl, args.sm4_impl, args.clmul_impl)
+        run_sv2v_top(top_v, args.aes_impl, args.sm4_impl, args.clmul_impl, args.queue_depth)
 
     rows = []
     for mod in mods:
         print(f"[yosys:{args.target}] {mod}...", flush=True)
-        row = synth_one(mod, args.target, top_v if mod in TOP_MODS else crypto_v)
+        row = synth_one(mod, args.target, top_v if mod in TOP_MODS else crypto_v, args.queue_depth)
         rows.append(row)
         if not args.summary_only or len(mods) == 1:
             print_report(row, args.target)

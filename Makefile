@@ -8,6 +8,7 @@ SM4_IMPL ?= bram_tbox
 SM4_IMPLS := bram_tbox lut_case lut_tbox canright
 CLMUL_IMPL ?= karatsuba
 CLMUL_IMPLS := karatsuba reverse baseline
+CRYPTO_QUEUE_DEPTH ?= 2
 
 ifeq ($(filter $(AES_IMPL),$(AES_IMPLS)),)
 $(error Unknown AES_IMPL: $(AES_IMPL) (supported: $(AES_IMPLS)))
@@ -152,6 +153,9 @@ export COCOTB_RESOLVE_X := ZEROS
 
 EXTRA_ARGS := -Wall -Wno-UNUSEDPARAM --timescale 1ns/1ps
 EXTRA_ARGS += -I$(RTL_DIR)/common -I$(RTL_DIR)/units $(AES_DEFINES) $(SM4_DEFINES) $(CLMUL_DEFINES)
+ifneq ($(filter $(TEST),controller coprocessor),)
+EXTRA_ARGS += -GQUEUE_DEPTH=$(CRYPTO_QUEUE_DEPTH)
+endif
 
 ifeq ($(WAVES),1)
 EXTRA_ARGS += --trace --trace-fst --trace-structs
@@ -171,7 +175,7 @@ cv32e40x-build:
 	@test -f $(CV32_DIR)/rtl/include/cv32e40x_pkg.sv || { echo "CV32E40X sources missing; run: git submodule update --init --recursive"; exit 1; }
 	@mkdir -p "$(CV32_BUILD)"
 	$(SIM) --cc --exe --build -j $(VERILATOR_JOBS) --trace -Wno-fatal \
-		--top-module cv32e40x_top --Mdir "$(CV32_BUILD)" $(AES_DEFINES) $(SM4_DEFINES) $(CLMUL_DEFINES) \
+		--top-module cv32e40x_top --Mdir "$(CV32_BUILD)" -GCRYPTO_QUEUE_DEPTH=$(CRYPTO_QUEUE_DEPTH) $(AES_DEFINES) $(SM4_DEFINES) $(CLMUL_DEFINES) \
 		$(CV32_SOURCES) $(CRYPTO_SOURCES) $(RTL_DIR)/cv32e40x_top.sv $(PWD)/sim_model/main.cpp
 
 cv32e40x-run:
@@ -248,7 +252,7 @@ benchmark-mcuboot: cv32e40x-build
 	python3 tb/benchmarks/mcuboot/run.py bench
 
 synth:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) $(SYNTH_TOP)
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) --queue-depth $(CRYPTO_QUEUE_DEPTH) $(SYNTH_TOP)
 
 synth-2cycle:
 	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) 2cycle
@@ -257,10 +261,10 @@ synth-units:
 	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) --summary-only units
 
 synth-top:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) cv32e40x_top
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) --queue-depth $(CRYPTO_QUEUE_DEPTH) cv32e40x_top
 
 synth-all:
-	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) --summary-only all
+	python3 synth/run_yosys.py --target $(FPGA_TARGET) --aes-impl $(AES_IMPL) --sm4-impl $(SM4_IMPL) --clmul-impl $(CLMUL_IMPL) --queue-depth $(CRYPTO_QUEUE_DEPTH) --summary-only all
 
 wave:
 	@if [ -f $(WAVE_FILE) ]; then gtkwave $(WAVE_FILE); else echo "$(WAVE_FILE) not found. Run: make test TEST=$(TEST) WAVES=1"; fi

@@ -15,10 +15,10 @@ module crypto_issue_queue #(
     input  logic                 commit_valid_i,
     input  logic [X_ID_WIDTH-1:0] commit_id_i,
     input  logic                 commit_kill_i,
-    output logic [UNIT_NUM-1:0]  unit_flush_o,
 
-    input  logic                 retire_i,
-    output logic                 head_not_killed_o,
+    input  logic                 pop_i,
+    output logic                 head_valid_o,
+    output logic                 head_killed_o,
     output logic                 head_committed_o,
     output logic [X_ID_WIDTH-1:0] head_id_o,
     output logic [4:0]           head_rd_o,
@@ -50,15 +50,6 @@ module crypto_issue_queue #(
         end
     end
 
-    // if there is a commit killl matching with the slot OR the unit_flush with unit_sel to flush the unit
-    always_comb begin
-        unit_flush_o = '0;
-        for (int slot = 0; slot < QUEUE_DEPTH; slot++) begin
-            unit_flush_o |= (commit_kill_i && slot_commit_match[slot]) ?
-                            entries_q[slot].unit_sel : '0;
-        end
-    end
-
     // retrieve the head entry from the queue using the slot 
     always_comb begin
         head_entry = '0;
@@ -67,11 +58,12 @@ module crypto_issue_queue #(
         end
     end
 
-    assign head_not_killed_o = !queue_empty && !head_entry.killed;
-    assign head_committed_o  = !queue_empty && head_entry.committed;
-    assign head_id_o         = head_entry.id;
-    assign head_rd_o         = head_entry.rd;
-    assign head_unit_sel_o   = head_entry.unit_sel;
+    assign head_valid_o     = !queue_empty;
+    assign head_killed_o    = !queue_empty && head_entry.killed;
+    assign head_committed_o = !queue_empty && head_entry.committed && !head_entry.killed;
+    assign head_id_o        = head_entry.id;
+    assign head_rd_o        = head_entry.rd;
+    assign head_unit_sel_o  = head_entry.unit_sel;
 
     // update metadata for each slot on push or commit/kill
     always_comb begin
@@ -103,7 +95,7 @@ module crypto_issue_queue #(
         .clk_i(clk_i),
         .rst_ni(rst_ni),
         .push_i(push_i),
-        .pop_i(retire_i || head_entry.killed || (commit_kill_i && |(head_slot & slot_commit_match))), // pop the result if result is ready to fired or killed or commit kill matching with the head entry and we can save a cycle by killing it directly
+        .pop_i(pop_i),
         .head_slot_o(head_slot),
         .tail_slot_o(tail_slot),
         .occupied_o(occupied_slots),

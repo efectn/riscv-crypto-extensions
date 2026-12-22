@@ -18,6 +18,9 @@ UNIT_NIST   = 1 << 5
 UNIT_SM3    = 1 << 6
 
 
+ALL_UNITS_READY = 0x7F
+
+
 def queue_count(dut):
     return int(dut.u_issue_queue.occupied_slots.value).bit_count()
 
@@ -34,6 +37,7 @@ async def reset_values(dut):
     dut.commit_kill_i.value = 0
     dut.result_ready_i.value = 0
     dut.result_valid_i.value = 0
+    dut.unit_ready_i.value = ALL_UNITS_READY
 
     await ClockCycles(dut.clk_i, 3)
     await FallingEdge(dut.clk_i)
@@ -80,11 +84,15 @@ async def test_controller_speculative_delayed_commit(dut):
 
     assert dut.result_valid_o.value == 0
     assert dut.consumer_ready_o.value == 0
-    assert dut.unit_flush_o.value == 0
-    # Same unit is still busy
+    # Same unit can be pipelined when unit_ready_i[AES] is 1, and stalls when 0
     dut.issue_unit_sel_i.value = UNIT_AES
+    dut.unit_ready_i.value = ALL_UNITS_READY
+    await Timer(1, unit="ns")
+    assert dut.issue_ready_o.value == 1
+    dut.unit_ready_i.value = ALL_UNITS_READY & ~UNIT_AES
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 0
+    dut.unit_ready_i.value = ALL_UNITS_READY
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
@@ -99,7 +107,6 @@ async def test_controller_speculative_delayed_commit(dut):
 
     assert dut.result_valid_o.value == 0
     assert dut.consumer_ready_o.value == 0
-    assert dut.unit_flush_o.value == 0
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
@@ -144,7 +151,7 @@ async def test_controller_issue_valid_sametime(dut):
     await Timer(1, unit="ns")
 
     assert queue_count(dut) == 1
-    assert dut.dispatch_o.value == 0
+    assert dut.dispatch_o.value == 1  # Phase 2 allows pipelining while unit_ready_i is high
     assert dut.result_valid_o.value == 0
     assert dut.consumer_ready_o.value == 0
     assert dut.result_rd_o.value == 10
@@ -177,7 +184,6 @@ async def test_controller_issue_valid_sametime(dut):
     assert dut.issue_ready_o.value == 1
     assert dut.issue_accept_o.value == 1
     assert dut.dispatch_o.value == 0
-    assert dut.unit_flush_o.value == 0
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
@@ -201,26 +207,35 @@ async def test_controller_commit_kill_in_run(dut):
 
     assert queue_count(dut) == 1
 
-    # Delayed commit_kill arrives while running: assert per-unit flush and pop head
+    # Delayed commit_kill marks the head slot killed (registered); no XIF writeback.
     await FallingEdge(dut.clk_i)
     dut.issue_valid_i.value = 0
     dut.commit_valid_i.value = 1
     dut.commit_id_i.value = 5
     dut.commit_kill_i.value = 1
     dut.result_valid_i.value = 1
-    dut.result_ready_i.value = 1
+    dut.result_ready_i.value = 0
     await Timer(1, unit="ns")
 
-    assert dut.unit_flush_o.value == UNIT_AES
     assert dut.result_valid_o.value == 0
     assert dut.consumer_ready_o.value == 0
-    assert dut.issue_ready_o.value == 0  # AES still busy on this cycle
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
 
+    # On the next cycle, head_killed drains the unit output silently without XIF writeback.
+    assert queue_count(dut) == 1
+    assert dut.result_valid_o.value == 0
+    assert dut.result_we_o.value == 0
+    assert dut.retire_unit_sel_o.value == UNIT_AES
+    assert dut.consumer_ready_o.value == 1
+
+    await FallingEdge(dut.clk_i)
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
     assert queue_count(dut) == 0
-    assert dut.unit_flush_o.value == 0
     assert dut.issue_ready_o.value == 1
 
 
@@ -319,13 +334,14 @@ async def test_controller_commit_id_mismatch_and_same_unit_busy(dut):
     await Timer(1, unit="ns")
     assert queue_count(dut) == 1
 
-    # Wrong commit IDs and same-unit busy issue must be ignored
+    # Wrong commit IDs and unready target unit must be ignored
     for commit_valid, commit_id, commit_kill in [(1, 6, 0), (1, 6, 1), (0, 5, 1), (0, 5, 0)]:
         await FallingEdge(dut.clk_i)
         dut.issue_valid_i.value = 1
         dut.issue_id_i.value = 6
         dut.issue_rd_i.value = 20
         dut.issue_unit_sel_i.value = UNIT_CLMUL
+        dut.unit_ready_i.value = ALL_UNITS_READY & ~UNIT_CLMUL
         dut.commit_valid_i.value = commit_valid
         dut.commit_id_i.value = commit_id
         dut.commit_kill_i.value = commit_kill
@@ -334,7 +350,6 @@ async def test_controller_commit_id_mismatch_and_same_unit_busy(dut):
         assert dut.issue_ready_o.value == 0
         assert dut.issue_accept_o.value == 0
         assert dut.dispatch_o.value == 0
-        assert dut.unit_flush_o.value == 0
 
         await RisingEdge(dut.clk_i)
         await Timer(1, unit="ns")
@@ -384,7 +399,7 @@ async def test_controller_back_to_back_same_unit_retire_reuse(dut):
     assert queue_count(dut) == 1
     assert dut.result_id_o.value == 7
     assert dut.result_rd_o.value == 21
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1  # Phase 2 allows same-unit pipelining while unit_ready_i is high
     assert dut.result_valid_o.value == 0
 
 
@@ -434,7 +449,6 @@ async def test_controller_multi_unit_concurrent_and_selective_kill(dut):
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
     assert dut.dispatch_o.value == 1
-    assert dut.unit_flush_o.value == UNIT_BITMAP
     assert dut.result_valid_o.value == 1
     assert dut.result_id_o.value == 1
     assert dut.result_rd_o.value == 10
@@ -442,11 +456,12 @@ async def test_controller_multi_unit_concurrent_and_selective_kill(dut):
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
 
-    # Cycle 3: Drop the killed BITMAP and commit the NIST_HASH behind it.
+    # Cycle 3: Lazily drain the killed BITMAP (consumer_ready_o=1, result_valid_o=0) and commit NIST_HASH.
     assert queue_count(dut) == 2
     assert dut.result_valid_o.value == 0
-    assert dut.consumer_ready_o.value == 0
-    assert dut.retire_unit_sel_o.value == 0
+    assert dut.result_we_o.value == 0
+    assert dut.consumer_ready_o.value == 1
+    assert dut.retire_unit_sel_o.value == UNIT_BITMAP
 
     await FallingEdge(dut.clk_i)
     dut.issue_valid_i.value = 0
@@ -557,7 +572,6 @@ async def test_controller_reuses_id_while_killed_slot_is_queued(dut):
     dut.commit_kill_i.value = 1
     dut.commit_id_i.value = 2
     await Timer(1, unit="ns")
-    assert dut.unit_flush_o.value == UNIT_CLMUL
     await RisingEdge(dut.clk_i)
 
     # Retire the head and reissue the freed ID while the killed slot is still queued.
@@ -569,15 +583,16 @@ async def test_controller_reuses_id_while_killed_slot_is_queued(dut):
     dut.result_ready_i.value = 1
     await Timer(1, unit="ns")
     assert dut.dispatch_o.value == 1
-    assert dut.unit_flush_o.value == 0
     assert dut.result_valid_o.value == 1
     assert dut.result_id_o.value == 1
     await RisingEdge(dut.clk_i)
 
-    # Drop the old slot, then retire only the replacement.
+    # Lazily drain the killed CLMUL slot, then retire only the replacement.
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
-    assert dut.retire_unit_sel_o.value == 0
+    assert dut.result_we_o.value == 0
+    assert dut.consumer_ready_o.value == 1
+    assert dut.retire_unit_sel_o.value == UNIT_CLMUL
     await FallingEdge(dut.clk_i)
     dut.issue_valid_i.value = 0
     dut.commit_valid_i.value = 0

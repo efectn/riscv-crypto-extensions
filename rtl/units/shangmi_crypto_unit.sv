@@ -9,7 +9,6 @@ module shangmi_crypto_unit #(
 ) (
   input  logic                 clk_i,
   input  logic                 rst_ni,
-  input  logic                 flush_i, // flush_i clears in-flight state and pending output
 
   input  logic                 valid_i, // valid_i indicates that the request is valid and the unit should sample the inputs
   output logic                 ready_o, // ready_o indicates that the unit can accept new request
@@ -34,22 +33,22 @@ module shangmi_crypto_unit #(
 
   logic [4:0]  shamt_i, shamt_q;
   logic [7:0]  sbox_in;
-  logic        accept_req;
+  logic        output_ready;
   logic [31:0] core_word;
   logic [31:0] result_d;
 
-  assign shamt_i    = {aux_i[1:0], 3'd0};
-  assign shamt_q    = {aux_q[1:0], 3'd0};
-  assign sbox_in    = rs2_i[shamt_i +: 8];
-  assign ready_o    = !valid_o || ready_i;
-  assign accept_req = ready_o && valid_i;
+  assign shamt_i      = {aux_i[1:0], 3'd0};
+  assign shamt_q      = {aux_q[1:0], 3'd0};
+  assign sbox_in      = rs2_i[shamt_i +: 8];
+  assign output_ready = !valid_o || ready_i;
+  assign ready_o      = (state_q == IDLE) || output_ready;
 
   // Select the 2-cycle SM4 round core at compile time (see rtl/units/misc/sm4_cores.sv).
 `ifdef SM4_IMPL_LUT_CASE
   sm4_core_lut_case #(.OP_WIDTH(OP_WIDTH)) u_sm4_core (
     .clk_i     (clk_i),
     .rst_ni    (rst_ni),
-    .en_i      (accept_req),
+    .en_i      (ready_o && valid_i),
     .in_byte_i (sbox_in),
     .op_q      (op_q),
     .word_o    (core_word)
@@ -58,7 +57,7 @@ module shangmi_crypto_unit #(
   sm4_core_lut_tbox #(.OP_WIDTH(OP_WIDTH)) u_sm4_core (
     .clk_i     (clk_i),
     .rst_ni    (rst_ni),
-    .en_i      (accept_req),
+    .en_i      (ready_o && valid_i),
     .in_byte_i (sbox_in),
     .op_q      (op_q),
     .word_o    (core_word)
@@ -67,7 +66,7 @@ module shangmi_crypto_unit #(
   sm4_core_canright #(.OP_WIDTH(OP_WIDTH)) u_sm4_core (
     .clk_i     (clk_i),
     .rst_ni    (rst_ni),
-    .en_i      (accept_req),
+    .en_i      (ready_o && valid_i),
     .in_byte_i (sbox_in),
     .op_q      (op_q),
     .word_o    (core_word)
@@ -75,7 +74,7 @@ module shangmi_crypto_unit #(
 `else
   sm4_core_bram_tbox #(.OP_WIDTH(OP_WIDTH)) u_sm4_core (
     .clk_i     (clk_i),
-    .en_i      (accept_req),
+    .en_i      (ready_o && valid_i),
     .in_byte_i (sbox_in),
     .op_i      (op_i),
     .word_o    (core_word)
@@ -92,39 +91,22 @@ module shangmi_crypto_unit #(
       rs1_q    <= 32'd0;
       aux_q    <= {AUX_WIDTH{1'b0}};
       op_q     <= {OP_WIDTH{1'b0}};
-    end else if (flush_i) begin
-      valid_o  <= 1'b0;
-      state_q  <= IDLE;
     end else begin
-      if (valid_o && ready_i)
-        valid_o <= 1'b0;
+      if (state_q == STAGE1 && output_ready) begin
+        valid_o  <= 1'b1;
+        result_o <= result_d;
+      end else if (valid_o && ready_i) begin
+        valid_o  <= 1'b0;
+      end
 
-      case (state_q)
-        IDLE: begin
-          if (accept_req) begin
-            op_q    <= op_i;
-            rs1_q   <= rs1_i;
-            aux_q   <= aux_i;
-            state_q <= STAGE1;
-          end
-        end
-        STAGE1: begin
-          if (ready_o) begin
-            valid_o  <= 1'b1;
-            result_o <= result_d;
-
-            if (valid_i) begin
-              op_q    <= op_i;
-              rs1_q   <= rs1_i;
-              aux_q   <= aux_i;
-              state_q <= STAGE1;
-            end else begin
-              state_q <= IDLE;
-            end
-          end
-        end
-        default: state_q <= IDLE;
-      endcase
+      if (ready_o && valid_i) begin
+        op_q    <= op_i;
+        rs1_q   <= rs1_i;
+        aux_q   <= aux_i;
+        state_q <= STAGE1;
+      end else if (state_q == STAGE1 && output_ready) begin
+        state_q <= IDLE;
+      end
     end
   end
 endmodule

@@ -56,7 +56,6 @@ def generate_test_vectors(num_vectors: int, operand: ClmulOperands):
 
 async def reset_values(dut):
     dut.rst_ni.value = 0 # Reset the DUT
-    dut.flush_i.value = 0
     dut.valid_i.value = 0
     dut.ready_i.value = 0
     dut.op_i.value = 0
@@ -247,25 +246,24 @@ async def clmul_unit_test_handshake(dut):
     await step(0, 1, ClmulOperands.CLMUL.value, 0, 0,
                exp_ready=1, exp_valid=1, exp_result=C)
 
-    # valid_i = 0, ready_i = 0, still not consumed
+    # valid_i = 0, ready_i = 0, still not consumed (Stage 1 is IDLE so ready_o = 1)
     for _ in range(3):
         await step(0, 0, ClmulOperands.CLMUL.value, 0, 0,
-                   exp_ready=0, exp_valid=1, exp_result=C)
+                   exp_ready=1, exp_valid=1, exp_result=C)
 
     # valid_i = 0, ready_i = 1, consume C and have empty pipeline
     await step(0, 1, ClmulOperands.CLMUL.value, 0, 0,
                exp_ready=1, exp_valid=0)
 
 @cocotb.test()
-async def clmul_unit_test_flush(dut):
+async def clmul_unit_test_elastic_stall_buffer(dut):
     Clock(dut.clk_i, 10, unit="ns").start()
     await reset_values(dut)
 
-    async def step(valid, ready, flush, op, rs1, rs2, exp_ready, exp_valid, exp_result=None):
+    async def step(valid, ready, op, rs1, rs2, exp_ready, exp_valid, exp_result=None):
         await FallingEdge(dut.clk_i)
         dut.valid_i.value = valid
         dut.ready_i.value = ready
-        dut.flush_i.value = flush
         dut.op_i.value = op
         dut.rs1_i.value = rs1
         dut.rs2_i.value = rs2
@@ -279,20 +277,13 @@ async def clmul_unit_test_flush(dut):
             assert int(dut.result_o.value) == exp_result
 
     A = golden_clmul_unit(0x00000003, 0x00000003, ClmulOperands.CLMUL)
-    C = golden_clmul_unit(0x12345678, 0x9ABCDEF0, ClmulOperands.CLMULH)
+    B = golden_clmul_unit(0x12345678, 0x9ABCDEF0, ClmulOperands.CLMULH)
+    C = golden_clmul_unit(0x80000001, 0x80000001, ClmulOperands.CLMULH)
 
-    # 1. Flush in-flight STAGE1 op (with simultaneous valid_i rejected)
-    await step(1, 0, 0, ClmulOperands.CLMUL.value, 3, 3, exp_ready=1, exp_valid=0)
-    await step(1, 0, 1, ClmulOperands.CLMULH.value, 0x80000000, 0x80000000, exp_ready=1, exp_valid=0)
-    await step(0, 1, 0, ClmulOperands.CLMUL.value, 0, 0, exp_ready=1, exp_valid=0)
-
-    # 2. Flush both stalled output A and in-flight STAGE1 op B
-    await step(1, 0, 0, ClmulOperands.CLMUL.value, 3, 3, exp_ready=1, exp_valid=0)
-    await step(1, 0, 0, ClmulOperands.CLMULH.value, 0x80000000, 0x80000000, exp_ready=1, exp_valid=1, exp_result=A)
-    await step(0, 0, 1, ClmulOperands.CLMUL.value, 0, 0, exp_ready=0, exp_valid=0)
-    await step(0, 1, 0, ClmulOperands.CLMUL.value, 0, 0, exp_ready=1, exp_valid=0)
-
-    # 3. Normal 2-cycle operation resumes after flush
-    await step(1, 1, 0, ClmulOperands.CLMULH.value, 0x12345678, 0x9ABCDEF0, exp_ready=1, exp_valid=0)
-    await step(0, 1, 0, ClmulOperands.CLMUL.value, 0, 0, exp_ready=1, exp_valid=1, exp_result=C)
-    await step(0, 1, 0, ClmulOperands.CLMUL.value, 0, 0, exp_ready=1, exp_valid=0)
+    await step(1, 0, ClmulOperands.CLMUL.value, 0x00000003, 0x00000003, exp_ready=1, exp_valid=0)
+    await step(0, 0, ClmulOperands.CLMUL.value, 0, 0, exp_ready=1, exp_valid=1, exp_result=A)
+    await step(1, 0, ClmulOperands.CLMULH.value, 0x12345678, 0x9ABCDEF0, exp_ready=1, exp_valid=1, exp_result=A)
+    await step(1, 0, ClmulOperands.CLMULH.value, 0x80000001, 0x80000001, exp_ready=0, exp_valid=1, exp_result=A)
+    await step(1, 1, ClmulOperands.CLMULH.value, 0x80000001, 0x80000001, exp_ready=1, exp_valid=1, exp_result=B)
+    await step(0, 1, ClmulOperands.CLMUL.value, 0, 0, exp_ready=1, exp_valid=1, exp_result=C)
+    await step(0, 1, ClmulOperands.CLMUL.value, 0, 0, exp_ready=1, exp_valid=0)

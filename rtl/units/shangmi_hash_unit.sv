@@ -4,7 +4,6 @@ module shangmi_hash_unit #(
 ) (
   input  logic                 clk_i,
   input  logic                 rst_ni,
-  input  logic                 flush_i, // flush_i clears in-flight state and pending output
 
   input  logic                 valid_i, // valid_i indicates that the request is valid and the unit should sample the inputs
   output logic                 ready_o, // ready_o indicates that the unit can accept new request
@@ -42,8 +41,6 @@ module shangmi_hash_unit #(
     if (!rst_ni) begin
       valid_o  <= 1'b0;
       result_o <= '0;
-    end else if (flush_i) begin
-      valid_o  <= 1'b0;
     end else if (ready_o) begin
       // Retiring an old result and accepting a new request share this edge.
       valid_o <= valid_i;

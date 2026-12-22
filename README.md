@@ -141,6 +141,7 @@ make synth SYNTH_TOP=clmul_unit FPGA_TARGET=gowin CLMUL_IMPL=karatsuba
             - [x] MCUboot
 - [x] Performance Optimizations
     - [x] Improve controller and datapath to support multiple outstanding instructions by adding FIFO, scoreboard etc.
+    - [x] Add pipelining to crypto units to improve throughput
     - [x] Allow speculative execution of crypto instructions to reduce latency and improve throughput
     - [x] Remove one-cycle IDLE bubble when new instruction can be issued while the other one is being retired
     - [x] Reduce one stage in 2-cycle modules by eliminating extra state and directly calculate first step during IDLE step instead of just loading the operands

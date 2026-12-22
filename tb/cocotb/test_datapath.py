@@ -27,7 +27,6 @@ async def reset_values(dut):
     dut.dispatch_i.value = 0
     dut.retire_unit_sel_i.value = 0
     dut.consumer_ready_i.value = 0
-    dut.unit_flush_i.value = 0
 
     await ClockCycles(dut.clk_i, 3)
     await FallingEdge(dut.clk_i)
@@ -170,11 +169,64 @@ async def datapath_test_concurrent_multi_units(dut):
 
 
 @cocotb.test()
-async def datapath_test_selective_per_unit_flush(dut):
+async def datapath_test_same_unit_pipelining_and_backpressure(dut):
     Clock(dut.clk_i, 10, unit="ns").start()
     await reset_values(dut)
 
-    # T0: Dispatch CLMUL
+    # 1. Single-cycle unit (XPERM) back-to-back with output stall -> reg_*_q holds 2nd op safely.
+    await FallingEdge(dut.clk_i)
+    dut.rs1_i.value = 0x12345678
+    dut.rs2_i.value = 0x87654321
+    dut.op_i.value = 0
+    dut.unit_sel_i.value = UNIT_XPERM
+    dut.retire_unit_sel_i.value = UNIT_XPERM
+    dut.dispatch_i.value = 1
+    dut.consumer_ready_i.value = 0
+    await Timer(1, unit="ns")
+    assert (int(dut.unit_ready_o.value) & UNIT_XPERM) != 0
+    await RisingEdge(dut.clk_i)
+
+    # T1: Dispatch 2nd XPERM into reg_*_q while 1st moves into xperm_unit.result_o.
+    await FallingEdge(dut.clk_i)
+    dut.rs1_i.value = 0x89ABCDEF
+    dut.rs2_i.value = 0x01234567
+    dut.dispatch_i.value = 1
+    await Timer(1, unit="ns")
+    assert (int(dut.unit_ready_o.value) & UNIT_XPERM) != 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # T2: 1st XPERM is stalled at output and 2nd is held in reg_*_q -> single-cycle units not ready.
+    assert dut.result_valid_o.value == 1
+    assert dut.result_o.value == 0x01234567
+    assert (int(dut.unit_ready_o.value) & UNIT_XPERM) == 0
+    # 2-cycle units remain ready while single-cycle staging register is stalled.
+    assert (int(dut.unit_ready_o.value) & UNIT_CLMUL) != 0
+
+    # Hold stall for one extra cycle and verify neither result is lost.
+    await FallingEdge(dut.clk_i)
+    dut.dispatch_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_o.value == 0x01234567
+    assert (int(dut.unit_ready_o.value) & UNIT_XPERM) == 0
+
+    # Consume 1st XPERM -> 2nd XPERM advances from reg_*_q to xperm_unit.result_o.
+    await FallingEdge(dut.clk_i)
+    dut.consumer_ready_i.value = 1
+    await Timer(1, unit="ns")
+    assert (int(dut.unit_ready_o.value) & UNIT_XPERM) != 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_o.value == 0xFEDCBA98
+
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    # 2. 2-cycle unit (CLMUL) sustained 1-instr/cycle back-to-back stream.
     await FallingEdge(dut.clk_i)
     dut.rs1_i.value = 0x12345678
     dut.rs2_i.value = 0x87654321
@@ -182,35 +234,27 @@ async def datapath_test_selective_per_unit_flush(dut):
     dut.unit_sel_i.value = UNIT_CLMUL
     dut.retire_unit_sel_i.value = UNIT_CLMUL
     dut.dispatch_i.value = 1
+    dut.consumer_ready_i.value = 1
     await RisingEdge(dut.clk_i)
 
-    # T1: Dispatch XPERM while CLMUL is in STAGE1
     await FallingEdge(dut.clk_i)
-    dut.rs1_i.value = 0x12345678
-    dut.rs2_i.value = 0x87654321
-    dut.op_i.value = 0
-    dut.unit_sel_i.value = UNIT_XPERM
+    dut.rs1_i.value = 0x80000001
+    dut.rs2_i.value = 3
     dut.dispatch_i.value = 1
     await RisingEdge(dut.clk_i)
-
-    # T2: Flush ONLY XPERM while CLMUL completes and holds its valid result
-    await FallingEdge(dut.clk_i)
-    dut.dispatch_i.value = 0
-    dut.unit_flush_i.value = UNIT_XPERM
-    await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-
-    assert dut.unit_valids.value == UNIT_CLMUL
     assert dut.result_valid_o.value == 1
     assert dut.result_o.value == 0x2B421178
 
-    # Retire CLMUL
     await FallingEdge(dut.clk_i)
-    dut.unit_flush_i.value = 0
-    dut.consumer_ready_i.value = 1
+    dut.dispatch_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.unit_valids.value == 0
+    assert dut.result_valid_o.value == 1
+    assert dut.result_o.value == 0x80000003
+
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
 
 

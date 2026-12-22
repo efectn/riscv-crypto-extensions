@@ -44,8 +44,8 @@ async def test_coprocessor_xperm_delayed_commit(dut):
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    # Same unit (XPERM) is busy
-    assert dut.issue_ready_o.value == 0
+    # Phase 2: same unit (XPERM) can still accept a second pipelined instruction
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 0
 
     # Wrong commit ID must not commit or kill the instruction
@@ -59,21 +59,24 @@ async def test_coprocessor_xperm_delayed_commit(dut):
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
 
-    # Another instruction on the SAME unit (XPERM) must stall while XPERM is busy
+    # Issue a second XPERM4 while the first is stalled waiting for commit:
+    # Phase 2 buffers the second XPERM4 in reg_*_q, then stalls a 3rd same-unit op.
     await FallingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     dut.commit_valid_i.value = 0
     dut.issue_valid_i.value = 1
     dut.issue_id_i.value = 6
     dut.issue_instr_i.value = 0x2820A5B3  # xperm4 x11, x1, x2
-    dut.issue_rs1_i.value = 0xFFFFFFFF
-    dut.issue_rs2_i.value = 0xFFFFFFFF
+    dut.issue_rs1_i.value = 0x89ABCDEF
+    dut.issue_rs2_i.value = 0x01234567
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
-    assert dut.issue_accept_o.value == 0
+    assert dut.issue_ready_o.value == 1
+    assert dut.issue_accept_o.value == 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
+    # Now both output (id=5) and staging reg (id=6) are full -> 3rd XPERM stalls
+    assert dut.issue_ready_o.value == 0
 
     # Commit the original XPERM4 instruction
     await FallingEdge(dut.clk_i)
@@ -90,11 +93,22 @@ async def test_coprocessor_xperm_delayed_commit(dut):
     assert dut.result_rd_o.value == 10
     assert dut.result_data_o.value == 0x01234567
 
-    # Consume the result
+    # Consume the first result and commit the second XPERM4
     await FallingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    dut.commit_valid_i.value = 0
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 6
+    dut.commit_kill_i.value = 0
     dut.result_ready_i.value = 1
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 6
+    assert dut.result_rd_o.value == 11
+    assert dut.result_data_o.value == 0xFEDCBA98
+
+    await FallingEdge(dut.clk_i)
+    dut.commit_valid_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
@@ -127,7 +141,7 @@ async def test_coprocessor_xperm_same_cycle(dut):
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0  # same instruction still presented on issue_instr_i
+    assert dut.issue_ready_o.value == 1  # Phase 2 allows pipelining into the same unit
     assert dut.result_valid_o.value == 0
 
     # XPERM4 completes on the second cycle
@@ -174,7 +188,7 @@ async def test_coprocessor_clmul_same_cycle(dut):
 
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 0
 
     await FallingEdge(dut.clk_i)
@@ -249,7 +263,7 @@ async def test_coprocessor_delayed_commit_kill(dut):
     dut.issue_rs2_i.value = 0x87654321
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 0
 
     await FallingEdge(dut.clk_i)
@@ -260,7 +274,6 @@ async def test_coprocessor_delayed_commit_kill(dut):
     dut.commit_kill_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 0
 
     await FallingEdge(dut.clk_i)
@@ -275,14 +288,14 @@ async def test_coprocessor_delayed_commit_kill(dut):
 
 
 @cocotb.test()
-async def test_coprocessor_same_unit_busy_and_backpressure(dut):
+async def test_coprocessor_same_unit_pipelining_and_backpressure(dut):
     clk = Clock(dut.clk_i, 10, unit="ns")
     clk.start()
     await reset_values(dut)
     await FallingEdge(dut.clk_i)
     await Timer(1, unit="ns")
 
-    # Start CLMUL with result backpressure enabled
+    # T0: Start CLMUL #1 with result backpressure enabled
     dut.issue_valid_i.value = 1
     dut.issue_id_i.value = 9
     dut.issue_instr_i.value = 0x0A2098B3  # clmul x17, x1, x2
@@ -293,10 +306,10 @@ async def test_coprocessor_same_unit_busy_and_backpressure(dut):
     dut.result_ready_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 0
 
-    # Try another CLMUL while CLMUL is still running (same-unit structural hazard)
+    # T1: Issue CLMUL #2 into the SAME unit while CLMUL #1 is in STAGE1
     await FallingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     dut.issue_valid_i.value = 1
@@ -306,11 +319,12 @@ async def test_coprocessor_same_unit_busy_and_backpressure(dut):
     dut.issue_rs2_i.value = 0x87654321
     dut.commit_valid_i.value = 0
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
-    assert dut.issue_accept_o.value == 0
-    assert dut.issue_writeback_o.value == 0
+    assert dut.issue_ready_o.value == 1
+    assert dut.issue_accept_o.value == 1
+    assert dut.issue_writeback_o.value == 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    # Now CLMUL #1 is stalled at Output and CLMUL #2 is in STAGE1 -> 3rd CLMUL must stall
     assert dut.issue_ready_o.value == 0
     assert dut.result_valid_o.value == 1
     assert dut.result_we_o.value == 1
@@ -318,7 +332,12 @@ async def test_coprocessor_same_unit_busy_and_backpressure(dut):
     assert dut.result_rd_o.value == 17
     assert dut.result_data_o.value == 0x062587A0
 
-    # Hold the result for multiple cycles
+    # Hold the stall for multiple cycles (3rd CLMUL stays rejected, #1 holds stable)
+    await FallingEdge(dut.clk_i)
+    dut.issue_id_i.value = 11
+    dut.issue_instr_i.value = 0x0A2099B3  # clmul x19, x1, x2
+    dut.issue_rs1_i.value = 0x80000001
+    dut.issue_rs2_i.value = 3
     for _ in range(3):
         await RisingEdge(dut.clk_i)
         await Timer(1, unit="ns")
@@ -329,9 +348,11 @@ async def test_coprocessor_same_unit_busy_and_backpressure(dut):
         assert dut.result_rd_o.value == 17
         assert dut.result_data_o.value == 0x062587A0
 
-    # Consume CLMUL #1 and accept uncommitted CLMUL #2 on the same edge
+    # Consume CLMUL #1, commit CLMUL #2, and accept CLMUL #3 on the same edge!
     await FallingEdge(dut.clk_i)
     dut.result_ready_i.value = 1
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 10
     await Timer(1, unit="ns")
     assert dut.issue_ready_o.value == 1
     assert dut.issue_accept_o.value == 1
@@ -340,25 +361,26 @@ async def test_coprocessor_same_unit_busy_and_backpressure(dut):
     assert dut.result_data_o.value == 0x062587A0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
-    assert dut.result_valid_o.value == 0
 
-    # Commit CLMUL #2 using operands latched at issue
-    await FallingEdge(dut.clk_i)
-    dut.issue_valid_i.value = 0
-    dut.issue_rs1_i.value = 0
-    dut.issue_rs2_i.value = 0
-    dut.commit_valid_i.value = 1
-    dut.commit_id_i.value = 10
-    await RisingEdge(dut.clk_i)
-    await Timer(1, unit="ns")
+    # Immediately next cycle: CLMUL #2 is already valid at Output (1 instr/cycle)!
     assert dut.result_valid_o.value == 1
     assert dut.result_id_o.value == 10
     assert dut.result_rd_o.value == 18
     assert dut.result_data_o.value == 0x2B421178
 
+    # Commit CLMUL #3 as CLMUL #2 retires
     await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 11
+    await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 11
+    assert dut.result_rd_o.value == 19
+    assert dut.result_data_o.value == 0x80000003
+
+    await FallingEdge(dut.clk_i)
     dut.commit_valid_i.value = 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
@@ -549,7 +571,7 @@ async def test_coprocessor_two_sequential_same_unit(dut):
     assert dut.result_data_o.value == 0x01234567
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 0
 
     await FallingEdge(dut.clk_i)
@@ -662,7 +684,7 @@ async def test_coprocessor_speculative_clmul_and_kill_recovery(dut):
     dut.result_ready_i.value = 1
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
     assert dut.result_valid_o.value == 0
 
     await FallingEdge(dut.clk_i)
@@ -691,9 +713,9 @@ async def test_coprocessor_speculative_clmul_and_kill_recovery(dut):
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
-    assert dut.issue_ready_o.value == 0
+    assert dut.issue_ready_o.value == 1
 
-    # 2. Kill completed speculative XPERM4 -> flushed cleanly
+    # 2. Kill speculative XPERM4 -> lazily drained without writeback
     await FallingEdge(dut.clk_i)
     dut.issue_valid_i.value = 0
     dut.commit_valid_i.value = 1
@@ -704,7 +726,7 @@ async def test_coprocessor_speculative_clmul_and_kill_recovery(dut):
     assert dut.result_valid_o.value == 0
     assert dut.issue_ready_o.value == 1
 
-    # 3. Immediate new instruction executes cleanly after flush
+    # 3. Immediate new instruction executes cleanly on the drain edge
     await FallingEdge(dut.clk_i)
     dut.issue_valid_i.value = 1
     dut.issue_id_i.value = 3
@@ -714,6 +736,10 @@ async def test_coprocessor_speculative_clmul_and_kill_recovery(dut):
     dut.commit_valid_i.value = 1
     dut.commit_id_i.value = 3
     dut.commit_kill_i.value = 0
+    await Timer(1, unit="ns")
+    assert dut.issue_ready_o.value == 1
+    assert dut.issue_accept_o.value == 1
+    assert dut.result_valid_o.value == 0
     await RisingEdge(dut.clk_i)
     await Timer(1, unit="ns")
     assert dut.result_valid_o.value == 0
@@ -727,3 +753,105 @@ async def test_coprocessor_speculative_clmul_and_kill_recovery(dut):
     assert dut.result_id_o.value == 3
     assert dut.result_rd_o.value == 12
     assert dut.result_data_o.value == 0xFEDCBA98
+
+
+@cocotb.test()
+async def test_coprocessor_same_unit_selective_lazy_kill(dut):
+    clk = Clock(dut.clk_i, 10, unit="ns")
+    clk.start()
+    await reset_values(dut)
+
+    # Case A: Older CLMUL (#1) committed, younger CLMUL (#2) killed -> #1 must retire cleanly!
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 1
+    dut.issue_id_i.value = 1
+    dut.issue_instr_i.value = 0x0A209733  # clmul x14, x1, x2
+    dut.issue_rs1_i.value = 0x12345678
+    dut.issue_rs2_i.value = 0x87654321
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 1
+    dut.commit_kill_i.value = 0
+    dut.result_ready_i.value = 1
+    await RisingEdge(dut.clk_i)
+
+    # T1: Issue speculative younger CLMUL (#2) into the SAME unit
+    await FallingEdge(dut.clk_i)
+    dut.issue_id_i.value = 2
+    dut.issue_instr_i.value = 0x0A2097B3  # clmul x15, x1, x2
+    dut.issue_rs1_i.value = 0x80000001
+    dut.issue_rs2_i.value = 3
+    dut.commit_valid_i.value = 0
+    await Timer(1, unit="ns")
+    assert dut.issue_ready_o.value == 1
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # T2: #1 is valid and retires while #2 is killed on the same cycle!
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 1
+    assert dut.result_rd_o.value == 14
+    assert dut.result_data_o.value == 0x2B421178
+
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 2
+    dut.commit_kill_i.value = 1
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # T3: #2 is at head and killed -> must NOT produce result_valid_o; drains silently
+    assert dut.result_valid_o.value == 0
+    assert dut.result_we_o.value == 0
+
+    await FallingEdge(dut.clk_i)
+    dut.commit_valid_i.value = 0
+    dut.commit_kill_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
+
+    # Case B: Older CLMUL (#3) killed, younger CLMUL (#4) committed -> #4 must retire cleanly!
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 1
+    dut.issue_id_i.value = 3
+    dut.issue_instr_i.value = 0x0A209733  # clmul x14, x1, x2
+    dut.issue_rs1_i.value = 0x13579BDF
+    dut.issue_rs2_i.value = 0x2468ACE0
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+
+    # T1: Kill #3 while issuing committed #4 on the SAME unit
+    await FallingEdge(dut.clk_i)
+    dut.issue_id_i.value = 4
+    dut.issue_instr_i.value = 0x0A2097B3  # clmul x15, x1, x2
+    dut.issue_rs1_i.value = 0x80000001
+    dut.issue_rs2_i.value = 3
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 3
+    dut.commit_kill_i.value = 1
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    # #3 is killed at head -> no writeback; drains on this edge!
+    assert dut.result_valid_o.value == 0
+
+    # T2: Commit #4 while #3 drains
+    await FallingEdge(dut.clk_i)
+    dut.issue_valid_i.value = 0
+    dut.commit_valid_i.value = 1
+    dut.commit_id_i.value = 4
+    dut.commit_kill_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+
+    # T3: #4 reaches head and retires with its exact result!
+    assert dut.result_valid_o.value == 1
+    assert dut.result_id_o.value == 4
+    assert dut.result_rd_o.value == 15
+    assert dut.result_data_o.value == 0x80000003
+
+    await FallingEdge(dut.clk_i)
+    dut.commit_valid_i.value = 0
+    await RisingEdge(dut.clk_i)
+    await Timer(1, unit="ns")
+    assert dut.result_valid_o.value == 0
