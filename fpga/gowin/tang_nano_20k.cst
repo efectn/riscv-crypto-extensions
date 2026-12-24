@@ -1,0 +1,26 @@
+// Tang Nano 20K oscillator, S1/S2, onboard USB-UART, and active-low LEDs.
+IO_LOC "clk_i" 4;
+IO_PORT "clk_i" IO_TYPE=LVCMOS33;
+
+IO_LOC "btn_rst_i" 88;
+IO_PORT "btn_rst_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+IO_LOC "btn_usr_i" 87;
+IO_PORT "btn_usr_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN;
+
+IO_LOC "uart_rx_i" 70;
+IO_PORT "uart_rx_i" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+IO_LOC "uart_tx_o" 69;
+IO_PORT "uart_tx_o" IO_TYPE=LVCMOS33;
+
+IO_LOC "led_n_o[0]" 15;
+IO_PORT "led_n_o[0]" IO_TYPE=LVCMOS33;
+IO_LOC "led_n_o[1]" 16;
+IO_PORT "led_n_o[1]" IO_TYPE=LVCMOS33;
+IO_LOC "led_n_o[2]" 17;
+IO_PORT "led_n_o[2]" IO_TYPE=LVCMOS33;
+IO_LOC "led_n_o[3]" 18;
+IO_PORT "led_n_o[3]" IO_TYPE=LVCMOS33;
+IO_LOC "led_n_o[4]" 19;
+IO_PORT "led_n_o[4]" IO_TYPE=LVCMOS33;
+IO_LOC "led_n_o[5]" 20;
+IO_PORT "led_n_o[5]" IO_TYPE=LVCMOS33;
