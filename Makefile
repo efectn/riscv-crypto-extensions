@@ -85,6 +85,7 @@ WAVE_FILE    := $(WAVE_DIR)/$(TEST).fst
 	test-wolfssl benchmark-wolfssl benchmark-wolfssl-tls benchmark-wolfssl-dtls \
 	test-wolfboot benchmark-wolfboot test-mcuboot benchmark-mcuboot \
 	synth synth-2cycle synth-units synth-top synth-all \
+	fpga-firmware test-fpga \
 	list help distclean FORCE
 
 all: test
@@ -199,10 +200,33 @@ synth-top:
 synth-all:
 	python3 synth/run_yosys.py $(SYNTH_FLAGS) --summary-only all
 
+FPGA_APP      ?= fpga/firmware/fpga_demo.c
+FPGA_FW_BUILD := $(BUILD_DIR)/fpga_fw
+FPGA_FW_NAME  := $(basename $(notdir $(FPGA_APP)))
+FPGA_FW_ELF   := $(FPGA_FW_BUILD)/$(FPGA_FW_NAME).elf
+FPGA_FW_FLAGS := -march=$(FW_ARCH) -mabi=ilp32 -mstrict-align -O2 -ffreestanding \
+	-fno-pic -fno-pie -msmall-data-limit=0 -ffunction-sections -fdata-sections \
+	-nostdlib -nostartfiles -static -Wl,--gc-sections -Ifpga/firmware
+
+fpga-firmware:
+	@mkdir -p $(FPGA_FW_BUILD)
+	$(FW_CC) $(FPGA_FW_FLAGS) -T fpga/firmware/fpga_linker.ld \
+		fpga/firmware/fpga_crt0.S $(FPGA_APP) -o $(FPGA_FW_ELF)
+
+$(FPGA_FW_BUILD)/fpga_demo.elf: fpga/firmware/fpga_linker.ld fpga/firmware/fpga_crt0.S fpga/firmware/fpga_mmio.h fpga/firmware/fpga_demo.c
+	@mkdir -p $(FPGA_FW_BUILD)
+	$(FW_CC) $(FPGA_FW_FLAGS) -T fpga/firmware/fpga_linker.ld \
+		fpga/firmware/fpga_crt0.S fpga/firmware/fpga_demo.c -o $@
+
+test-fpga: $(FPGA_FW_BUILD)/fpga_demo.elf
+	python3 fpga/tb/run.py --all $(if $(filter 1,$(WAVES)),--waves)
+
 list:
 	@echo "Cocotb RTL tests:"
 	@echo "  make test [TEST=$(TEST)] [WAVES=1] [CRYPTO_QUEUE_DEPTH=$(CRYPTO_QUEUE_DEPTH)]"
 	@echo "  make test-all [WAVES=1]              # run all Cocotb unit & coprocessor tests"
+	@echo "  make test-fpga [WAVES=1]             # build fpga_demo.elf and run all FPGA SoC Cocotb tests"
+	@echo "  make fpga-firmware [FPGA_APP=fpga/firmware/fpga_demo.c]"
 	@echo "  make wave [TEST=$(TEST)]             # open waves/<TEST>.fst in GTKWave"
 	@echo ""
 	@echo "Simulator & firmware:"

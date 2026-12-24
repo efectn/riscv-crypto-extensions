@@ -13,6 +13,7 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 ```
 ├── .github/                  # CI workflows, setup action, and Pages scripts
 ├── docs/dashboard/           # Static GitHub Pages benchmark dashboard template
+├── fpga/                     # Tang Nano 20K SoC RTL, UART bootloader, firmware, tests & loader CLI
 ├── rtl/                      # SystemVerilog sources
 │   ├── common/               # Shared packages and helper functions
 │   ├── units/                # 7 scalar-crypto functional units & S-box helpers
@@ -36,6 +37,7 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 │       ├── wolfssl/          # wolfSSL/wolfCrypt tests, TLS 1.2/1.3 & DTLS 1.3
 │       ├── wolfboot/         # wolfBoot secure boot & encrypted OTA benchmarks
 │       └── mcuboot/          # MCUboot boot_go tests & Swap/Overwrite OTA benchmarks
+├── synth/                    # Yosys/sv2v FPGA synthesis & timing scripts
 ├── Makefile                  # Build, test, compliance, and benchmark targets
 ├── LICENSE
 └── README.md
@@ -87,6 +89,46 @@ This project aims to implement the RISC-V Scalar Cryptography Extension (Zks) in
 make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=gowin AES_IMPL=bram_tbox
 make synth SYNTH_TOP=shangmi_crypto_unit FPGA_TARGET=gowin SM4_IMPL=bram_tbox
 make synth SYNTH_TOP=clmul_unit FPGA_TARGET=gowin CLMUL_IMPL=karatsuba
+```
+
+## FPGA SoC (Tang Nano 20K)
+
+The `fpga/` directory packages `cv32e40x_top` (CV32E40X + RV32 Scalar Crypto Coprocessor) into a standalone SoC for the **Sipeed Tang Nano 20K** (`GW2AR-LV18QN88C8/I7`, 27 MHz):
+
+- **Memory:** Separate 16 KiB single-port BRAMs for **IMEM** (`0x0000_0000`) and **DMEM** (`0x2000_0000`, top 2 KiB reserved for `.data` init).
+- **OBI Bus & MMIO (`0x1000_0000`):** `SYS_EXIT` (`0x00`), `UART_TXDATA` (`0x04`), `UART_RXDATA` (`0x08`), `UART_STATUS` (`0x0C`), `GPIO_LED` (`0x10`, 6 LEDs), and `GPIO_BTN` (`0x14`, debounced `S2`).
+- **UART & Hardware Bootloader:** 115200 8N1 UART (`16×` oversampling, 32B TX/RX FIFOs) and a CRC-32 framed hardware bootloader FSM (`PING`, `STATUS`, `ERASE`, `WRITE`, `VERIFY`, `FINALIZE`, `RUN`). Pressing `S1` resets the SoC back into bootloader mode.
+
+### Tests, Synthesis & Bitstream
+
+```sh
+# Build fpga_demo.elf and run all FPGA Cocotb unit + end-to-end SoC tests
+make test-fpga
+
+# Build custom FPGA firmware (outputs to build/fpga_fw/<name>.elf)
+make fpga-firmware FPGA_APP=fpga/firmware/fpga_demo.c
+
+# Pre-P&R Yosys synthesis for the full SoC
+make synth SYNTH_TOP=fpga_soc_top FPGA_TARGET=gw2a
+
+# Generate Tang Nano 20K bitstream (.fs) via sv2v + Yosys flatten + Gowin EDA (gw_sh)
+python3 fpga/tools/build_gowin.py
+```
+
+### Firmware Loading (CLI & TUI)
+
+Host CLI (`fpga/tools/uart_loader.py`, requires `pyserial`):
+
+```sh
+python3 fpga/tools/uart_loader.py -p /dev/ttyUSB1 ping
+python3 fpga/tools/uart_loader.py -p /dev/ttyUSB1 flash build/fpga_fw/fpga_demo.elf --run --console
+```
+
+Interactive TUI (`fpga/tools/uart_loader_tui.py`, supports Gowin build, `openFPGALoader` SRAM/Flash programming, ELF upload, memory commands, and live UART console):
+
+```sh
+python3 -m pip install -r fpga/tools/requirements-tui.txt
+python3 fpga/tools/uart_loader_tui.py
 ```
 
 ## To-do List:
@@ -148,8 +190,12 @@ make synth SYNTH_TOP=clmul_unit FPGA_TARGET=gowin CLMUL_IMPL=karatsuba
     - [x] FPGA synthesis and optimizations
         - [x] Check critical paths and timing constraints for crypto co-processor and improve them if necessary
             - [x] Add alternative implementations for AES and choose T-BOX BRAM as default, since it is the fastest and smallest implementation for FPGA
-            - [x] Add altenative implementations for ShangMi crypto unit
+            - [x] Add alternative implementations for ShangMi crypto unit
             - [x] Add alternative implementations for CLMUL unit
+- [x] FPGA SoC integration and UART bootloader
+    - [x] Integrate CV32E40X core and crypto co-processor into a standalone SoC targeting Sipeed Tang Nano 20K
+    - [x] Implement UART bootloader with CRC-32 framing and FSM
+    - [x] Implement UART loader CLI and TUI for firmware upload, run, and console access
 
 ## Future Todo:
 
@@ -158,7 +204,6 @@ make synth SYNTH_TOP=clmul_unit FPGA_TARGET=gowin CLMUL_IMPL=karatsuba
     - [ ] Check 64 bits configuration
         - [ ] Add XLEN parameter to existing units and test them with 64 bits configuration
         - [ ] Add support for 64 bits crypto instructions
-    - [ ] Improve controller to support multiple outstanding instructions by adding FIFO, scoreboard etc.
     - [ ] Check CVA6 FPGA synthesis for both RV32 and RV64 configurations
 - [ ] Add Zkr unit and implement it in FPGA using ring oscillator and other primitives
 - [ ] Let crypto units be opt-in to reduce area and power consumption for applications that do not require them

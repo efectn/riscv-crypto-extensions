@@ -6,13 +6,14 @@ Repository context and working rules for coding agents. Run commands from the re
 
 Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog as a coprocessor to **CV32E40X**, connected through **CV-X-IF**. Verify instruction semantics with Cocotb and ACT4 tests against Sail, then evaluate algorithms and application workloads on the integrated Verilator model.
 
-- Current architecture: RV32, seven functional units, multi-outstanding across distinct and same functional units (same-unit pipelining, configurable in-order metadata/commit queue, default `QUEUE_DEPTH=2`, up to 2 in-flight instructions per unit with 1 instr/cycle sustained throughput).
+- Current architecture: RV32, seven functional units, multi-outstanding across distinct and same functional units (same-unit pipelining, configurable in-order metadata/commit queue, default `QUEUE_DEPTH=2`, up to 2 in-flight instructions per unit with 1 instr/cycle sustained throughput), plus a standalone **Tang Nano 20K FPGA SoC** (`fpga/`) with BRAMs, OBI interconnect, MMIO, and hardware UART bootloader.
 - Existing workloads: instruction stream microbenchmarks, standalone algorithms (AES, SHA-256, SHA-512, SM3, SM4, ChaCha20), **BearSSL**, **Mbed TLS 4.3 / TF-PSA-Crypto**, **wolfSSL / wolfCrypt**, **wolfBoot**, and **MCUboot**, sharing common RV32 `Zkn` (`tb/benchmarks/common/rv32_zkn/`) and `Zks` (`tb/benchmarks/common/rv32_zks/`) cores.
-- Future work includes `Zkr`, FPGA implementation, CVA6, and RV64. Do not assume these features exist.
+- Future work includes `Zkr`, CVA6, and RV64. Do not assume these features exist.
 - Treat executable RTL, Makefile recipes, and runner scripts as the source of truth for current behavior. README roadmap items and command descriptions can lag behind implementation.
 
 ## Working Rules and Change Boundaries
 
+- **Write RTL that a human can review.** Treat readability as a requirement in new and modified RTL. Follow the naming and FSM conventions below so a reviewer can trace the hardware directly from the source.
 - Inspect affected RTL, tests, and build recipes before editing. Preserve unrelated local changes, including staged changes and untracked project files.
 - Keep changes focused on the requested behavior; do not bundle unrelated refactors or dependency updates.
 - Git submodules: CV32E40X (`rtl/cv32e40x`), ACT4 (`tb/integration/act4/riscv-arch-tests`), BearSSL (`tb/benchmarks/bearssl/bearssl`), Mbed TLS (`tb/benchmarks/mbedtls/mbedtls`, including nested `tf-psa-crypto` and `framework`), wolfSSL (`tb/benchmarks/wolfssl/wolfssl`), wolfBoot (`tb/benchmarks/wolfboot/wolfboot`), and MCUboot (`tb/benchmarks/mcuboot/mcuboot`). Prefer changes in local wrappers, configuration, adapters, and harnesses; modify upstream submodules only when required and explain why.
@@ -51,6 +52,7 @@ Implement the **RISC-V Scalar Cryptography Extension (RV32)** in SystemVerilog a
 | `tb/benchmarks/mcuboot/` | MCUboot `config/` (incl. PSA `aes_kw.h`), `hal/` (`.bss` flash + power-fail HAL), `harness/` (`gen_mcuboot_images.py`, tests, benchmarks) |
 | `.github/` | Composite env action (`setup-rv32-env`), `ci-tests.yml`, `ci-benchmarks.yml`, and CI/Pages scripts (`.github/scripts/`) |
 | `docs/dashboard/` | Static HTML/JS template for the GitHub Pages benchmark dashboard |
+| `fpga/` | Tang Nano 20K SoC RTL (`rtl/`, `rtl/uart/`), Gowin constraints (`gowin/`), firmware (`firmware/`), Cocotb tests (`tb/`), and host tools (`tools/build_gowin.py`, `uart_loader.py`, `uart_loader_tui.py`) |
 | `synth/` | `run_yosys.py` (`sv2v` + Yosys FPGA synthesis/timing) and FPGA core/clock-gate wrappers |
 | `Makefile` | Test, simulator, firmware, compliance, synthesis, and benchmark entry points |
 
@@ -94,8 +96,16 @@ Preserve these invariants when changing controller, datapath, or unit timing:
 - The decoder drives one-hot `unit_sel` directly (all zeros on illegal decode). Keep package unit indices and datapath ordering consistent.
 - `rori` takes its shift amount from the encoded `rs2` field, not the register operand. AES32/SM4 use `aux[1:0]` for byte selection; rotation amounts require five bits.
 
+### FPGA SoC (Tang Nano 20K)
+
+- **Top-level (`fpga/rtl/fpga_soc_top.sv`):** Integrates `cv32e40x_top` (instantiated without parameter overrides so `sv2v` preserves CV-X-IF bindings), `soc_bus_interconnect`, `uart_core`, `uart_bootloader`, two 16 KiB `bram_sp` banks, and two `gpio_debounce` blocks (`S1` hard reset -> `sys_rst_n`, `S2` -> MMIO `GPIO_BTN`). `cpu_rst_n = sys_rst_n && cpu_run` holds the CPU and OBI interconnect in reset whenever `cpu_run == 0`. `cpu_run` muxes IMEM/DMEM and the 6 active-low LEDs; `uart_to_cpu` muxes UART separately so `ST_EXIT_DRAIN` can finish flushing CPU TX bytes after `cpu_run` drops.
+- **Memories & OBI interconnect (`fpga/rtl/bram_sp.sv`, `fpga/rtl/soc_bus_interconnect.sv`):** Separate 16 KiB single-port synchronous BRAMs (`4096 × 32`, 4 byte lanes) for **IMEM** (`0x0000_0000`, CPU fetch-only) and **DMEM** (`0x2000_0000`, top 2 KiB `0x2000_3800` `DINIT` reserved by `fpga/firmware/fpga_linker.ld` to restore `.data` across re-runs). `soc_bus_interconnect` routes CPU OBI `instr`/`data` requests to IMEM, DMEM, or a 256 B MMIO window at `0x1000_0000` (`0x00` `SYS_EXIT`, `0x04` `UART_TXDATA` with TX FIFO `data_gnt` stall, `0x08` `UART_RXDATA` pop-on-read `{valid, 23'd0, byte}`, `0x0C` `UART_STATUS` with sticky overrun/framing bits `[3:4]`, `0x10` `GPIO_LED`, `0x14` `GPIO_BTN`), flagging out-of-range bus errors and registering MMIO read data/source (`mmio_read_data_q`, `response_from_mmio_q`) to align with 1-cycle BRAM latency. While `cpu_run == 0`, the bootloader bypasses `soc_bus_interconnect` and drives IMEM/DMEM directly.
+- **UART & hardware bootloader (`fpga/rtl/uart/`, `fpga/rtl/crc32.sv`, `fpga/rtl/uart_bootloader.sv`):** 115200 8N1 UART with fractional `16×` baud generator, 3-sample majority RX voting (waits for line high after bad stop bit), and 32 B FWFT TX/RX FIFOs (full RX FIFO accepts a new byte on same-edge pop). The 18-state bootloader FSM uses IEEE 802.3 CRC-32 framing (`AA 55` req / `55 AA` rsp), 250 ms partial-frame RX timeout (`RX_TIMEOUT_CYCLES`), and commands `PING`, `STATUS`, `ERASE`, `WRITE`, `VERIFY`, `FINALIZE`, `RUN`. A nonempty `WRITE` streams bytes straight to BRAM while clearing finalization and bank validity, restoring validity only on a matching request CRC; an empty `WRITE` returns `BAD_LEN` (`0x05`). `FINALIZE` (`0x08`) requires valid IMEM (and valid DMEM if flag bit 0 is set) and survives `SYS_EXIT` until cleared by writes, erase, or reset; `RUN` requires finalization (`STATUS` bit 3).
+
 ### RTL and test conventions
 
+- Use names that explain what a signal or state does. For example, `ST_RX_REQUEST_HEADER` says which direction and frame phase are active. Name protocol offsets, field boundaries, and terminal counts with `localparam` constants such as `REQ_HEADER_LAST` and `CRC_LAST`. Give overloaded fields command-specific aliases such as `target_is_dmem` and `erase_imem_requested`. Use separate counters for independent roles such as RX and TX.
+- For new or substantially rewritten protocol FSMs, use the two-process structure in `fpga/rtl/uart_bootloader.sv`. In one `always_comb`, default each next-value register to its current value and give outputs explicit defaults. Keep each state's outputs, register updates, and transitions together in its `case` branch. Use `_q` for current values and `_d` for next values. The `always_ff` handles reset and copies `_d` into `_q`; state decoding belongs in the combinational block.
 - Follow surrounding SystemVerilog style: `logic`, `always_ff`, `always_comb`, nonblocking sequential assignments, explicit combinational defaults; avoid inferred latches, accidental signed arithmetic, or width truncation.
 - Keep scope RV32 unless explicitly extending it; existing width parameters do not imply RV64 support.
 - Model 32-bit wrapping explicitly in Python references (`u32()` from `tb/cocotb/utils.py` or equivalent masking).
@@ -177,6 +187,7 @@ Start with the narrowest relevant check, then run integration checks below. Re-r
 | Controller or CV-X-IF timing | `controller`, `datapath`, `coprocessor`, `crypto_smoke.c`, ACT4; benchmark comparison for perf changes |
 | Datapath or coprocessor wiring | `datapath`, `coprocessor`, relevant unit tests, `crypto_smoke.c`, ACT4 |
 | Core wrapper, simulator, startup, linker | Rebuild simulator, `add.c`, `crypto_smoke.c`, ACT4, affected workloads |
+| FPGA SoC RTL, firmware, or loader (`fpga/`) | `make test-fpga` (and `make synth SYNTH_TOP=fpga_soc_top FPGA_TARGET=gw2a` / `build_gowin.py` for synthesis/bitstream changes) |
 | Shared RV32 `Zkn` core (`rv32_zkn/`) | `test-bearssl`, `test-mbedtls`, `test-wolfssl`, `test-wolfboot`, `test-mcuboot`, and affected benchmarks |
 | Shared RV32 `Zks` core (`rv32_zks/`) | `test-wolfssl`, `benchmark-wolfssl`, `benchmark-wolfssl-tls` |
 | Algorithm implementation or vectors | `benchmark-algorithms` (reference + crypto correctness and perf) |
@@ -235,8 +246,12 @@ make synth-all
 make synth SYNTH_TOP=aes_crypto_unit FPGA_TARGET=xc7
 ```
 
-- Runner: `synth/run_yosys.py`; converts crypto RTL with `sv2v` into `build/synth/<target>/crypto.v` (and `cv32e40x_core_only`/`cv32e40x_top` into `cv32e40x_top.src.v` via `synth/cv32e40x_fpga_clock_gate.sv`, `synth/cv32e40x_core_only.sv`, and a staged IF/LSU split of `cv32e40x_mpu` without modifying the submodule), then runs target-specific Yosys synthesis (`stat`, ABC9 delay/Fmax, `ltp @comb` excluding technology FFs).
-- `FPGA_TARGET` (default `gowin`): `gowin`, `xc7`, `xcu`, `xcup`, `ecp5`, `ice40_hx`, `ice40_up`.
+- Runner: `synth/run_yosys.py`; converts crypto RTL with `sv2v` into `build/synth/<target>/crypto.v` (and `cv32e40x_core_only`/`cv32e40x_top` into `cv32e40x_top.src.v`, or `fpga_soc_top` into `fpga_soc_top.src.v`, via `synth/cv32e40x_fpga_clock_gate.sv`, `synth/cv32e40x_core_only.sv`, and a staged IF/LSU split of `cv32e40x_mpu` without modifying the submodule), then runs target-specific Yosys synthesis (`stat`, ABC9 delay/Fmax, `ltp @comb` excluding technology FFs).
+- `FPGA_TARGET` (default `gowin`): `gowin`, `gw2a`, `xc7`, `xcu`, `xcup`, `ecp5`, `ice40_hx`, `ice40_up`.
+- FPGA SoC tests & firmware: `make test-fpga` (also run in CI via the `fpga-tests` job in `.github/workflows/ci-tests.yml`) builds `build/fpga_fw/fpga_demo.elf` and runs `fpga/tb/run.py --all` (`crc32`, `uart_core`, `uart_core_27m`, `bram_sp`, `gpio_debounce`, `uart_bootloader`, `fpga_soc_e2e`). Build custom FPGA firmware with `make fpga-firmware FPGA_APP=<src>`.
+- Tang Nano 20K bitstream: `python3 fpga/tools/build_gowin.py` reuses `run_sv2v_top(..., include_soc=True)`, flattens hierarchical OBI references with Yosys, and runs Gowin EDA (`gw_sh fpga/gowin/build.tcl`) for `GW2AR-LV18QN88C8/I7` (27 MHz). Outputs `.fs` and timing report under `build/gowin/run-*/impl/pnr/`.
+- Tang Nano 20K TUI & CLI: `python3 fpga/tools/uart_loader_tui.py` (`textual`, `fpga/tools/requirements-tui.txt`) wraps `build_gowin.py`, `openFPGALoader` (SRAM or confirmed SPI Flash), and `SerialBootloader` from `fpga/tools/uart_loader.py` (exclusive serial port ownership per transaction or console stream).
+- Keep bootloader state actions, outputs, and transitions together in the combinational state case (`_q`/`_d` pairs, single reset/copy block, separate RX/TX byte counters).
 - Compile-time 2-cycle backend selectors across `make test`, `cv32e40x-build`, and `synth/run_yosys.py` (all preserve the 2-cycle handshake): `AES_IMPL` and `SM4_IMPL` (default `bram_tbox`; options: `bram_tbox`, `lut_case`, `lut_tbox`, `canright`), `CLMUL_IMPL` (default `karatsuba`; options: `karatsuba`, `reverse`, `baseline`), and `CRYPTO_QUEUE_DEPTH` (default `2`).
 - Artifacts: `build/synth/<target>/`. Setting `BENCHMARK_RESULTS` (or `--json`) emits a schema v1 `synthesis` artifact for `.github/scripts/build_pages.py` and the `FPGA Synthesis` dashboard tab. Update `measurement_method` in `synth/run_yosys.py` if synthesis commands or metrics change.
 
