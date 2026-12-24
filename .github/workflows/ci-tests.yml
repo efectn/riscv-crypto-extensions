@@ -43,6 +43,29 @@ jobs:
       - name: Run all Cocotb unit & coprocessor tests
         run: make test-all
 
+  fpga-tests:
+    name: FPGA SoC Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Init CV32E40X submodule (shallow)
+        run: git submodule update --init --depth 1 rtl/cv32e40x
+
+      - name: Setup Verilator, Cocotb & RISC-V toolchain
+        uses: ./.github/actions/setup-rv32-env
+        with:
+          install-verilator: "true"
+          install-toolchain: "true"
+          python-extras: "cocotb"
+
+      - name: Build FPGA demo firmware and run all FPGA SoC Cocotb tests
+        run: make test-fpga
+
   build-simulator:
     name: Build CV32E40X Simulator
     runs-on: ubuntu-24.04

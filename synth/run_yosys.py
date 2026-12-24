@@ -17,6 +17,7 @@ BUILD = ROOT / "build" / "synth"
 
 TARGETS = {
     "gowin": ("synth_gowin -top {top} -noiopads", "t:DFF*"),
+    "gw2a": ("synth_gowin -family gw2a -top {top} -noiopads", "t:DFF*"),
     "xc7": ("synth_xilinx -family xc7 -top {top} -noiopad -noclkbuf -flatten -abc9", "t:FD*"),
     "xcu": ("synth_xilinx -family xcu -top {top} -noiopad -noclkbuf -flatten -abc9", "t:FD*"),
     "xcup": ("synth_xilinx -family xcup -top {top} -noiopad -noclkbuf -flatten -abc9", "t:FD*"),
@@ -31,8 +32,10 @@ GROUPS = {
     "units": UNITS,
     "all": UNITS + ["crypto_decoder", "crypto_controller", "crypto_datapath", "crypto_coprocessor", "cv32e40x_core_only", "cv32e40x_top"],
 }
-ALIASES = {**{k: f"crypto_{k}" for k in ("decoder", "controller", "datapath", "coprocessor")}, "core": "cv32e40x_core_only", "top": "cv32e40x_top"}
+ALIASES = {**{k: f"crypto_{k}" for k in ("decoder", "controller", "datapath", "coprocessor")}, "core": "cv32e40x_core_only", "top": "cv32e40x_top", "soc": "fpga_soc_top"}
 TOP_MODS = {"cv32e40x_core_only", "cv32e40x_top"}
+SOC_MODS = {"fpga_soc_top"}
+FPGA_RTL = ROOT / "fpga" / "rtl"
 IGNORE_CELLS = {"$scopeinfo", "GND", "VCC"}
 BRAM_CELLS = ("BSRAM", "pROM", "SP", "DP", "SDPB", "RAMB18", "RAMB36")
 AES_IMPLS = ("bram_tbox", "lut_case", "lut_tbox", "canright")
@@ -89,13 +92,30 @@ def run_sv2v(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: str)
         subprocess.run(["sv2v", *_impl_defines(aes_impl, sm4_impl, clmul_impl), "-w", str(out_v), *map(str, srcs)], check=True)
 
 
-def run_sv2v_top(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: str, queue_depth: int = 2) -> None:
+def _fpga_soc_srcs() -> list[pathlib.Path]:
+    return [
+        FPGA_RTL / "uart/uart_baud_gen.sv",
+        FPGA_RTL / "uart/uart_rx.sv",
+        FPGA_RTL / "uart/uart_tx.sv",
+        FPGA_RTL / "uart/uart_fifo.sv",
+        FPGA_RTL / "uart/uart_core.sv",
+        FPGA_RTL / "crc32.sv",
+        FPGA_RTL / "bram_sp.sv",
+        FPGA_RTL / "gpio_debounce.sv",
+        FPGA_RTL / "uart_bootloader.sv",
+        FPGA_RTL / "soc_bus_interconnect.sv",
+        FPGA_RTL / "fpga_soc_top.sv",
+    ]
+
+
+def run_sv2v_top(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: str, queue_depth: int = 2, include_soc: bool = False) -> None:
     cv32_rtl = RTL / "cv32e40x/rtl"
     pkg = cv32_rtl / "include/cv32e40x_pkg.sv"
     if not pkg.exists():
         sys.exit("Error: CV32E40X sources missing; run: git submodule update --init --recursive")
     raw_cv32 = sorted(cv32_rtl.glob("*.sv"))
-    deps = [pkg, *raw_cv32, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(),
+    soc_srcs = _fpga_soc_srcs() if include_soc else []
+    deps = [pkg, *raw_cv32, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), *soc_srcs,
             RTL / "units/misc/aes_tbox.hex", RTL / "units/misc/sm4_tbox.hex",
             RTL / "cv32e40x_top.sv", pathlib.Path(__file__)]
     out_v.parent.mkdir(parents=True, exist_ok=True)
@@ -126,7 +146,7 @@ def run_sv2v_top(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: 
 
     skip = {"cv32e40x_if_c_obi.sv", "cv32e40x_if_xif.sv", "cv32e40x_mpu.sv", "cv32e40x_if_stage.sv", "cv32e40x_load_store_unit.sv"}
     srcs = [pkg, cv32_rtl / "cv32e40x_if_c_obi.sv", cv32_rtl / "cv32e40x_if_xif.sv",
-            *[p for p in raw_cv32 if p.name not in skip], patch_v, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), top_sv]
+            *[p for p in raw_cv32 if p.name not in skip], patch_v, FPGA_CLOCK_GATE, CORE_ONLY_SV, *_crypto_srcs(), top_sv, *soc_srcs]
     subprocess.run(["sv2v", *_impl_defines(aes_impl, sm4_impl, clmul_impl), "-w", str(out_v), *map(str, srcs)], check=True)
 
 
@@ -243,15 +263,19 @@ def main() -> int:
     qd_suffix = "" if args.queue_depth == 2 else f"_qd{args.queue_depth}"
     crypto_v = BUILD / args.target / f"crypto{suffix}.v"
     top_v = BUILD / args.target / f"cv32e40x_top{suffix}{qd_suffix}.src.v"
-    if any(m not in TOP_MODS for m in mods):
+    soc_v = BUILD / args.target / f"fpga_soc_top{suffix}{qd_suffix}.src.v"
+    if any(m not in TOP_MODS and m not in SOC_MODS for m in mods):
         run_sv2v(crypto_v, args.aes_impl, args.sm4_impl, args.clmul_impl)
     if any(m in TOP_MODS for m in mods):
         run_sv2v_top(top_v, args.aes_impl, args.sm4_impl, args.clmul_impl, args.queue_depth)
+    if any(m in SOC_MODS for m in mods):
+        run_sv2v_top(soc_v, args.aes_impl, args.sm4_impl, args.clmul_impl, args.queue_depth, include_soc=True)
 
     rows = []
     for mod in mods:
         print(f"[yosys:{args.target}] {mod}...", flush=True)
-        row = synth_one(mod, args.target, top_v if mod in TOP_MODS else crypto_v, args.queue_depth)
+        src_v = soc_v if mod in SOC_MODS else (top_v if mod in TOP_MODS else crypto_v)
+        row = synth_one(mod, args.target, src_v, args.queue_depth)
         rows.append(row)
         if not args.summary_only or len(mods) == 1:
             print_report(row, args.target)
