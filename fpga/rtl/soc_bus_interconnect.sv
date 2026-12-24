@@ -9,7 +9,7 @@
 //   0x1000_000C               : UART_STATUS (R: {27'd0, framing_err, rx_overrun, rx_valid, tx_full, tx_empty})
 //   0x1000_0010               : GPIO_LED    (R/W: [5:0] 6 user LEDs, active-high)
 //   0x1000_0014               : GPIO_BTN    (R: [0]=debounced S2 level)
-module soc_bus_interconnect #(GPIO_LED
+module soc_bus_interconnect #(
     parameter int unsigned IMEM_WORDS = 4096,
     parameter int unsigned DMEM_WORDS = 4096,
     parameter int unsigned IMEM_AW    = $clog2(IMEM_WORDS),
