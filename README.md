@@ -93,11 +93,25 @@ make synth SYNTH_TOP=clmul_unit FPGA_TARGET=gowin CLMUL_IMPL=karatsuba
 
 ## FPGA SoC (Tang Nano 20K)
 
-The `fpga/` directory packages `cv32e40x_top` (CV32E40X + RV32 Scalar Crypto Coprocessor) into a standalone SoC for the **Sipeed Tang Nano 20K** (`GW2AR-LV18QN88C8/I7`, 27 MHz):
+The `fpga/` directory packages `cv32e40x_top` (CV32E40X + RV32 Scalar Crypto Coprocessor) into a standalone SoC for the **Sipeed Tang Nano 20K** (`GW2AR-LV18QN88C8/I7`, 27 MHz crystal → **33.75 MHz** via `rPLL` in Gowin bitstream builds):
 
 - **Memory:** Separate 16 KiB single-port BRAMs for **IMEM** (`0x0000_0000`) and **DMEM** (`0x2000_0000`, top 2 KiB reserved for `.data` init).
 - **OBI Bus & MMIO (`0x1000_0000`):** `SYS_EXIT` (`0x00`), `UART_TXDATA` (`0x04`), `UART_RXDATA` (`0x08`), `UART_STATUS` (`0x0C`), `GPIO_LED` (`0x10`, 6 LEDs), and `GPIO_BTN` (`0x14`, debounced `S2`).
 - **UART & Hardware Bootloader:** 115200 8N1 UART (`16×` oversampling, 32B TX/RX FIFOs) and a CRC-32 framed hardware bootloader FSM (`PING`, `STATUS`, `ERASE`, `WRITE`, `VERIFY`, `FINALIZE`, `RUN`). Pressing `S1` resets the SoC back into bootloader mode.
+
+### Tang Nano 20K Post-P&R Results (Gowin EDA)
+
+Measured on the full `fpga_soc_top` bitstream built with Gowin EDA `V1.9.11.03 Education` (`GW2AR-LV18QN88C8/I7`), using the on-chip `rPLL` to run at **33.75 MHz** from the 27 MHz onboard oscillator (`Fmax = 33.762 MHz`, `0` setup/hold violations):
+
+| Resource | Used | Utilization |
+| --- | ---: | ---: |
+| Logic (`10,688 LUT` + `505 ALU`) | 11,193 | 54% |
+| Registers (`FF`) | 3,753 | 24% |
+| CLS | 7,226 | 70% |
+| BSRAM (`16 SP` IMEM/DMEM + `2 pROM` AES/SM4) | 18 | 40% |
+| DSP (`1 × MULT36X36`) | 2 | 9% |
+| rPLL | 1 | 50% |
+| I/O Ports | 11 | 17% |
 
 ### Tests, Synthesis & Bitstream
 

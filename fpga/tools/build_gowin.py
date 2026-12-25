@@ -34,13 +34,21 @@ def main() -> None:
     build_dir = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=build_root))
 
     print(f"Generating Verilog in {build_dir}", flush=True)
-    run_sv2v_top(build_dir / "fpga_soc_top.src.v", "bram_tbox", "bram_tbox", "karatsuba", include_soc=True)
+    run_sv2v_top(
+        build_dir / "fpga_soc_top.src.v",
+        "bram_tbox",
+        "bram_tbox",
+        "karatsuba",
+        include_soc=True,
+        extra_defines=("-DGOWIN_RPLL",),
+    )
 
     # Resolve sv2v's hierarchical OBI references before feeding Verilog to Gowin.
     run_logged(
         [
             "yosys", "-Q", "-T", "-p",
-            "read_verilog fpga_soc_top.src.v; hierarchy -check -top fpga_soc_top; "
+            "read_verilog -lib +/gowin/cells_sim.v; read_verilog fpga_soc_top.src.v; "
+            "hierarchy -check -top fpga_soc_top; "
             "proc; flatten; opt; write_verilog -noattr -norename fpga_soc_top.v",
         ],
         build_dir,
@@ -49,7 +57,9 @@ def main() -> None:
 
     env = os.environ.copy()
     if sys.platform.startswith("linux"):
-        env.setdefault("QT_QPA_PLATFORM", "offscreen")
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        env.pop("DISPLAY", None)
+        env.pop("WAYLAND_DISPLAY", None)
     run_logged(["gw_sh", str(ROOT / "fpga" / "gowin" / "build.tcl")], build_dir, "gowin.log", env=env)
 
     pnr_dir = build_dir / "impl" / "pnr"

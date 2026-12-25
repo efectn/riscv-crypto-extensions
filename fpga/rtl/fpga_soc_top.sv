@@ -1,9 +1,15 @@
 // Top-level FPGA SoC for Sipeed Tang Nano 20K
 // Integrates CV32E40X + RV32 Scalar Crypto Coprocessor + 16 KiB IMEM + 16 KiB DMEM + Hardware UART Bootloader + LEDs and buttons
 module fpga_soc_top #(
+`ifdef GOWIN_RPLL
+    parameter int unsigned CLK_FREQ_HZ     = 33_750_000,
+    parameter int unsigned BAUD_RATE       = 115_200,
+    parameter int unsigned DEBOUNCE_CYCLES = 337_500,
+`else
     parameter int unsigned CLK_FREQ_HZ     = 27_000_000,
     parameter int unsigned BAUD_RATE       = 115_200,
     parameter int unsigned DEBOUNCE_CYCLES = 270_000,
+`endif
     parameter int unsigned IMEM_WORDS      = 4096,
     parameter int unsigned DMEM_WORDS      = 4096
 ) (
@@ -17,18 +23,75 @@ module fpga_soc_top #(
     localparam int unsigned IMEM_AW = $clog2(IMEM_WORDS);
     localparam int unsigned DMEM_AW = $clog2(DMEM_WORDS);
 
-    // Hold reset until the power-on counter reaches its terminal count.
+    // System clock and PLL lock (27 MHz crystal -> 33.75 MHz via GW2AR-18 rPLL in Gowin builds).
+    logic sys_clk;
+    logic pll_lock;
+
+`ifdef GOWIN_RPLL
+    logic rpll_clkoutp_unused;
+    logic rpll_clkoutd_unused;
+    logic rpll_clkoutd3_unused;
+
+    // 27 MHz * (FBDIV_SEL + 1) / (IDIV_SEL + 1) = 27 * 5 / 4 = 33.75 MHz (f_VCO = 33.75 * 16 = 540 MHz).
+    rPLL #(
+        .FCLKIN           ("27"),
+        .DYN_IDIV_SEL     ("false"),
+        .IDIV_SEL         (3),
+        .DYN_FBDIV_SEL    ("false"),
+        .FBDIV_SEL        (4),
+        .DYN_ODIV_SEL     ("false"),
+        .ODIV_SEL         (16),
+        .PSDA_SEL         ("0000"),
+        .DYN_DA_EN        ("false"),
+        .DUTYDA_SEL       ("1000"),
+        .CLKOUT_FT_DIR    (1'b1),
+        .CLKOUTP_FT_DIR   (1'b1),
+        .CLKOUT_DLY_STEP  (0),
+        .CLKOUTP_DLY_STEP (0),
+        .CLKFB_SEL        ("internal"),
+        .CLKOUT_BYPASS    ("false"),
+        .CLKOUTP_BYPASS   ("false"),
+        .CLKOUTD_BYPASS   ("false"),
+        .DYN_SDIV_SEL     (2),
+        .CLKOUTD_SRC      ("CLKOUT"),
+        .CLKOUTD3_SRC     ("CLKOUT"),
+        .DEVICE           ("GW2AR-18C")
+    ) u_rpll (
+        .CLKOUT   (sys_clk),
+        .LOCK     (pll_lock),
+        .CLKOUTP  (rpll_clkoutp_unused),
+        .CLKOUTD  (rpll_clkoutd_unused),
+        .CLKOUTD3 (rpll_clkoutd3_unused),
+        .RESET    (1'b0),
+        .RESET_P  (1'b0),
+        .CLKIN    (clk_i),
+        .CLKFB    (1'b0),
+        .FBDSEL   (6'b0),
+        .IDSEL    (6'b0),
+        .ODSEL    (6'b0),
+        .PSDA     (4'b0),
+        .DUTYDA   (4'b0),
+        .FDLY     (4'b0)
+    );
+`else
+    assign sys_clk  = clk_i;
+    assign pll_lock = 1'b1;
+`endif
+
+    // Hold reset until PLL locks and the power-on counter reaches its terminal count.
     /* verilator lint_off PROCASSINIT */
     logic [3:0] por_cnt_q = 4'd0;
     /* verilator lint_on PROCASSINIT */
     logic       por_rst_n;
 
-    always_ff @(posedge clk_i) begin
-        if (por_cnt_q != 4'hF) begin
+    always_ff @(posedge sys_clk or negedge pll_lock) begin
+        if (!pll_lock) begin
+            por_cnt_q <= 4'd0;
+        end else if (por_cnt_q != 4'hF) begin
             por_cnt_q <= por_cnt_q + 4'd1;
         end
     end
-    assign por_rst_n = (por_cnt_q == 4'hF);
+    assign por_rst_n = pll_lock && (por_cnt_q == 4'hF);
 
     // S1 resets the SoC and S2 is exposed through GPIO_BTN.
     logic s1_clean;
@@ -40,7 +103,7 @@ module fpga_soc_top #(
         .DEBOUNCE_CYCLES (DEBOUNCE_CYCLES),
         .RESET_VAL       (1'b0)
     ) u_deb_s1 (
-        .clk_i   (clk_i),
+        .clk_i   (sys_clk),
         .rst_ni  (por_rst_n), // from power-on reset
         .raw_i   (btn_rst_i), // from S1
         .clean_o (s1_clean),  // to system reset
@@ -56,7 +119,7 @@ module fpga_soc_top #(
         .DEBOUNCE_CYCLES (DEBOUNCE_CYCLES),
         .RESET_VAL       (1'b0)
     ) u_deb_s2 (
-        .clk_i   (clk_i),
+        .clk_i   (sys_clk),
         .rst_ni  (sys_rst_n), // from system reset
         .raw_i   (btn_usr_i), // from S2
         .clean_o (s2_clean),  // to bus interconnect
@@ -86,7 +149,7 @@ module fpga_soc_top #(
         .CLK_FREQ_HZ (CLK_FREQ_HZ),
         .BAUD_RATE   (BAUD_RATE)
     ) u_uart (
-        .clk_i         (clk_i),
+        .clk_i         (sys_clk),
         .rst_ni        (sys_rst_n),       // from system reset
         .rx_i          (uart_rx_i),       // from BL616 TX
         .tx_o          (uart_tx_o),       // to BL616 RX
@@ -140,7 +203,7 @@ module fpga_soc_top #(
         .IMEM_WORDS  (IMEM_WORDS),
         .DMEM_WORDS  (DMEM_WORDS)
     ) u_bootloader (
-        .clk_i            (clk_i),
+        .clk_i            (sys_clk),
         .rst_ni           (sys_rst_n),                          // from system reset
         .rx_valid_i       (uart_to_cpu ? 1'b0 : uart_rx_valid), // from UART when bootloader owns it
         .rx_data_i        (uart_rx_data),                       // from UART
@@ -206,7 +269,7 @@ module fpga_soc_top #(
     // CV32E40X core + RV32 Scalar Crypto Coprocessor (CV-X-IF); held in reset while cpu_run == 0.
     // Instantiate cv32e40x_top without parameter override so sv2v preserves CV-X-IF interface bindings.
     cv32e40x_top u_cpu (
-        .clk_i          (clk_i),
+        .clk_i          (sys_clk),
         .rst_ni         (cpu_rst_n),    // from CPU reset logic
         .data_req_o     (data_req),     // to bus interconnect
         .data_gnt_i     (data_gnt),     // from bus interconnect
@@ -232,7 +295,7 @@ module fpga_soc_top #(
         .IMEM_WORDS  (IMEM_WORDS),
         .DMEM_WORDS  (DMEM_WORDS)
     ) u_bus (
-        .clk_i              (clk_i),
+        .clk_i              (sys_clk),
         .rst_ni             (cpu_rst_n),                          // from CPU reset logic
         .instr_req_i        (instr_req),                          // from CPU
         .instr_gnt_o        (instr_gnt),                          // to CPU
@@ -284,7 +347,7 @@ module fpga_soc_top #(
     bram_sp #(
         .WORDS (IMEM_WORDS)
     ) u_imem (
-        .clk_i   (clk_i),
+        .clk_i   (sys_clk),
         .en_i    (cpu_run ? cpu_imem_en   : bl_imem_en),    // from bus interconnect or bootloader
         .we_i    (cpu_run ? 1'b0          : bl_imem_we),    // from bootloader only
         .be_i    (cpu_run ? 4'b0000       : bl_imem_be),    // from bootloader only
@@ -297,7 +360,7 @@ module fpga_soc_top #(
     bram_sp #(
         .WORDS (DMEM_WORDS)
     ) u_dmem (
-        .clk_i   (clk_i),
+        .clk_i   (sys_clk),
         .en_i    (cpu_run ? cpu_dmem_en    : bl_dmem_en),    // from bus interconnect or bootloader
         .we_i    (cpu_run ? cpu_dmem_we    : bl_dmem_we),    // from bus interconnect or bootloader
         .be_i    (cpu_run ? cpu_dmem_be    : bl_dmem_be),    // from bus interconnect or bootloader
