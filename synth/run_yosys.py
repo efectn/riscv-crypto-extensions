@@ -89,7 +89,7 @@ def run_sv2v(out_v: pathlib.Path, aes_impl: str, sm4_impl: str, clmul_impl: str)
     deps = [*srcs, RTL / "units/misc/aes_tbox.hex", RTL / "units/misc/sm4_tbox.hex"]
     out_v.parent.mkdir(parents=True, exist_ok=True)
     if not out_v.exists() or out_v.stat().st_mtime < max(p.stat().st_mtime for p in deps):
-        subprocess.run(["sv2v", *_impl_defines(aes_impl, sm4_impl, clmul_impl), *extra_defines, "-w", str(out_v), *map(str, srcs)], check=True)
+        subprocess.run(["sv2v", *_impl_defines(aes_impl, sm4_impl, clmul_impl), "-w", str(out_v), *map(str, srcs)], check=True)
 
 
 def _fpga_soc_srcs() -> list[pathlib.Path]:
